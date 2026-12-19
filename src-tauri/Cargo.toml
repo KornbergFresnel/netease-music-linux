@@ -1,0 +1,62 @@
+[package]
+name = "netease-linux"
+version = "0.1.0"
+description = "网易云音乐 Ubuntu Desktop 客户端（Tauri v2）"
+authors = ["Ethan"]
+edition = "2021"
+
+[lib]
+name = "netease_linux_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "time", "sync", "fs"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+directories = "6"
+
+# Phase 2：协议层与凭据存储
+# 注：reqwest 0.12 + rustls-tls（ring 后端，无需 cmake / OpenSSL）；0.13 默认 aws-lc-rs 需要 cmake
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "socks"] }
+futures-util = "0.3"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+ecb = { version = "0.1", features = ["alloc"] }
+rsa = { version = "0.9", features = ["pem"] }
+md-5 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+rand = "0.8"
+serde_urlencoded = "0.7"
+urlencoding = "2"
+keyring = "4"
+
+# Phase 3：音频解码与输出（rodio 0.23 = cpal 0.18 输出 + symphonia 0.6 解码）
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
+
+# Phase 4 桌面集成：MPRIS2 D-Bus 媒体控制（zbus 6 后端；Player 为 !Send，在专用线程 local runtime 上运行）
+mpris-server = { version = "0.11", features = ["tokio"] }
+
+# Phase 5：本地音乐标签与内嵌封面读取（纯 Rust，支持 MP3/FLAC/MP4/OGG/WAV）
+lofty = "0.26"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

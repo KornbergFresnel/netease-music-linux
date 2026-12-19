@@ -1,0 +1,289 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #e2e5ea;
+  --text: #1c1f26;
+  --muted: #687080;
+  --sidebar: #ffffff;
+  --player: #ffffff;
+  --accent: #ec4141;
+  --accent-hover: #d63535;
+  --accent-deep: #b91c1c;
+  --hover: rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  /* 无 JS 时的回退：跟随系统深色 */
+  :root:not([data-scheme]) {
+    color-scheme: dark;
+    --bg: #16171b;
+    --surface: #1e2026;
+    --surface-2: #262932;
+    --border: #2f3340;
+    --text: #e9ebf0;
+    --muted: #8e96a8;
+    --sidebar: #1a1c21;
+    --player: #1c1e24;
+    --accent: #ec4141;
+    --accent-hover: #f25555;
+    --accent-deep: #991b1b;
+    --hover: rgba(255, 255, 255, 0.06);
+  }
+}
+
+html[data-scheme="light"] {
+  color-scheme: light;
+}
+
+html[data-scheme="dark"] {
+  color-scheme: dark;
+}
+
+/* ===== 内置配色方案：每种主题均提供浅色 / 深色两套变量 ===== */
+
+html[data-theme="netease"][data-scheme="light"] {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #e2e5ea;
+  --text: #1c1f26;
+  --muted: #687080;
+  --sidebar: #ffffff;
+  --player: #ffffff;
+  --accent: #ec4141;
+  --accent-hover: #d63535;
+  --accent-deep: #b91c1c;
+  --hover: rgba(0, 0, 0, 0.05);
+}
+
+html[data-theme="netease"][data-scheme="dark"] {
+  --bg: #16171b;
+  --surface: #1e2026;
+  --surface-2: #262932;
+  --border: #2f3340;
+  --text: #e9ebf0;
+  --muted: #8e96a8;
+  --sidebar: #1a1c21;
+  --player: #1c1e24;
+  --accent: #ec4141;
+  --accent-hover: #f25555;
+  --accent-deep: #991b1b;
+  --hover: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="github"][data-scheme="light"] {
+  --bg: #f6f8fa;
+  --surface: #ffffff;
+  --surface-2: #eef1f4;
+  --border: #d0d7de;
+  --text: #1f2328;
+  --muted: #59636e;
+  --sidebar: #ffffff;
+  --player: #ffffff;
+  --accent: #0969da;
+  --accent-hover: #0860c4;
+  --accent-deep: #0550ae;
+  --hover: rgba(31, 35, 40, 0.06);
+}
+
+html[data-theme="github"][data-scheme="dark"] {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface-2: #21262d;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --sidebar: #0d1117;
+  --player: #161b22;
+  --accent: #1f6feb;
+  --accent-hover: #388bfd;
+  --accent-deep: #0d419d;
+  --hover: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="onedark"][data-scheme="light"] {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --surface-2: #f0f0f1;
+  --border: #dcdcdc;
+  --text: #383a42;
+  --muted: #696c77;
+  --sidebar: #f0f0f1;
+  --player: #ffffff;
+  --accent: #4078f2;
+  --accent-hover: #2f66df;
+  --accent-deep: #2c54c4;
+  --hover: rgba(0, 0, 0, 0.05);
+}
+
+html[data-theme="onedark"][data-scheme="dark"] {
+  --bg: #282c34;
+  --surface: #21252b;
+  --surface-2: #2c313a;
+  --border: #3b4048;
+  --text: #abb2bf;
+  --muted: #7f848e;
+  --sidebar: #21252b;
+  --player: #21252b;
+  --accent: #3d73d9;
+  --accent-hover: #5a8bea;
+  --accent-deep: #2b56ad;
+  --hover: rgba(255, 255, 255, 0.06);
+}
+
+html[data-theme="dracula"][data-scheme="light"] {
+  --bg: #f4f1ea;
+  --surface: #fffdf8;
+  --surface-2: #ebe6dc;
+  --border: #d9d1c5;
+  --text: #1f1d2b;
+  --muted: #6b6480;
+  --sidebar: #fffdf8;
+  --player: #fffdf8;
+  --accent: #7c3aed;
+  --accent-hover: #6d28d9;
+  --accent-deep: #5b21b6;
+  --hover: rgba(0, 0, 0, 0.05);
+}
+
+html[data-theme="dracula"][data-scheme="dark"] {
+  --bg: #282a36;
+  --surface: #21222c;
+  --surface-2: #343746;
+  --border: #44475a;
+  --text: #f8f8f2;
+  --muted: #9ba0b8;
+  --sidebar: #21222c;
+  --player: #21222c;
+  --accent: #7c5cff;
+  --accent-hover: #9075ff;
+  --accent-deep: #5b3ce0;
+  --hover: rgba(255, 255, 255, 0.07);
+}
+
+html[data-theme="nord"][data-scheme="light"] {
+  --bg: #eceff4;
+  --surface: #ffffff;
+  --surface-2: #e5e9f0;
+  --border: #d8dee9;
+  --text: #2e3440;
+  --muted: #5e6a7e;
+  --sidebar: #ffffff;
+  --player: #ffffff;
+  --accent: #5e81ac;
+  --accent-hover: #4f7099;
+  --accent-deep: #3f5f86;
+  --hover: rgba(46, 52, 64, 0.06);
+}
+
+html[data-theme="nord"][data-scheme="dark"] {
+  --bg: #2e3440;
+  --surface: #3b4252;
+  --surface-2: #434c5e;
+  --border: #4c566a;
+  --text: #eceff4;
+  --muted: #a3b1c6;
+  --sidebar: #2b313c;
+  --player: #2b313c;
+  --accent: #5e81ac;
+  --accent-hover: #6d8fba;
+  --accent-deep: #46627f;
+  --hover: rgba(236, 239, 244, 0.07);
+}
+
+html[data-theme="solarized"][data-scheme="light"] {
+  --bg: #fdf6e3;
+  --surface: #fffbf0;
+  --surface-2: #eee8d5;
+  --border: #ddd6c1;
+  --text: #073642;
+  --muted: #586e75;
+  --sidebar: #fffbf0;
+  --player: #fffbf0;
+  --accent: #cb4b16;
+  --accent-hover: #b43f10;
+  --accent-deep: #97350d;
+  --hover: rgba(7, 54, 66, 0.06);
+}
+
+html[data-theme="solarized"][data-scheme="dark"] {
+  --bg: #002b36;
+  --surface: #073642;
+  --surface-2: #0d4250;
+  --border: #1b4d5c;
+  --text: #eee8d5;
+  --muted: #93a1a1;
+  --sidebar: #04232c;
+  --player: #073642;
+  --accent: #1a75b8;
+  --accent-hover: #2a8ad4;
+  --accent-deep: #145a8f;
+  --hover: rgba(238, 232, 213, 0.07);
+}
+
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-sidebar: var(--sidebar);
+  --color-player: var(--player);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-deep: var(--accent-deep);
+  --color-hover: var(--hover);
+  --font-sans:
+    "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei",
+    system-ui, -apple-system, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 桌面歌词窗口需要透明背景（叠加在桌面之上） */
+html.lyrics-window,
+html.lyrics-window body,
+html.lyrics-window #root {
+  background: transparent !important;
+}
+
+/* 细滚动条 */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--border);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 滑块统一使用主题强调色 */
+input[type="range"] {
+  accent-color: var(--accent);
+}

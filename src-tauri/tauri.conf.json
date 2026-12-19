@@ -1,0 +1,126 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Netease Linux",
+  "mainBinaryName": "netease-linux",
+  "version": "0.1.0",
+  "identifier": "com.neteaselinux.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "网易云音乐",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 900,
+        "minHeight": 600,
+        "center": true
+      },
+      {
+        "label": "lyrics",
+        "url": "desktop-lyrics.html",
+        "title": "桌面歌词",
+        "width": 860,
+        "height": 150,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost data: https: http:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 ws://127.0.0.1:1420",
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$DATA/netease-linux/local_covers/**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "category": "Music",
+    "shortDescription": "网易云音乐 Ubuntu Desktop 客户端",
+    "longDescription": "基于 Tauri v2 的网易云音乐 Ubuntu 桌面客户端：Rust 原生协议层与音频引擎，支持扫码登录、每日推荐、排行榜、搜索、私人 FM、歌曲红心与歌单管理、本地音乐扫描与播放、沉浸歌词与桌面歌词、MPRIS2、系统托盘与全局快捷键。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "section": "sound",
+        "desktopTemplate": "linux/netease-linux.desktop"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "mp3"
+        ],
+        "name": "MP3 音频",
+        "description": "MP3 音频文件",
+        "mimeType": "audio/mpeg",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "flac"
+        ],
+        "name": "FLAC 音频",
+        "description": "FLAC 无损音频",
+        "mimeType": "audio/flac",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "m4a",
+          "mp4"
+        ],
+        "name": "M4A / MP4 音频",
+        "description": "M4A / MP4 音频文件",
+        "mimeType": "audio/mp4",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "ogg"
+        ],
+        "name": "OGG 音频",
+        "description": "OGG 音频文件",
+        "mimeType": "audio/ogg",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "wav"
+        ],
+        "name": "WAV 音频",
+        "description": "WAV 音频文件",
+        "mimeType": "audio/wav",
+        "role": "Editor"
+      }
+    ]
+  }
+}

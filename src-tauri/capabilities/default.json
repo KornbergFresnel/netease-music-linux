@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口与桌面歌词窗口的默认能力",
+  "windows": ["main", "lyrics"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "opener:default",
+    "notification:default",
+    "global-shortcut:default"
+  ]
+}

@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name={{name}}
+Name[zh_CN]=网易云音乐
+GenericName=Music Player
+GenericName[zh_CN]=音乐播放器
+Comment={{comment}}
+Comment[zh_CN]=网易云音乐 Ubuntu Desktop 客户端
+Exec={{exec}} %U
+Icon={{icon}}
+Terminal=false
+Categories={{categories}}
+StartupNotify=true
+StartupWMClass=netease-linux
+MimeType=audio/mpeg;audio/flac;audio/mp4;audio/ogg;audio/wav;x-scheme-handler/netease;
