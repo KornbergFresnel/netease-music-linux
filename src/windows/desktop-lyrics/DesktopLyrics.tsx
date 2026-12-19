@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { Droplet, Pin, PinOff, X } from "lucide-react";
 import {
   onPlayerState,
@@ -15,6 +22,11 @@ const ALWAYS_ON_TOP_KEY = "lyrics_always_on_top";
 const OPACITY_KEY = "lyrics_opacity";
 const MIN_OPACITY = 20;
 const MAX_OPACITY = 100;
+/** 鼠标靠近歌词内容多少像素以内才显示工具栏 */
+const CONTENT_NEAR_X = 96;
+const CONTENT_NEAR_Y = 56;
+/** 工具栏无操作后自动隐藏的延时（毫秒） */
+const TOOLBAR_IDLE_HIDE_MS = 2800;
 
 function parseEnabled(value: string | undefined): boolean {
   if (value === undefined) return true;
@@ -39,6 +51,13 @@ export function DesktopLyrics() {
   const [lyricStatus, setLyricStatus] = useState<LyricLoadStatus>("idle");
   const [opacity, setOpacity] = useState(MAX_OPACITY);
   const [pinned, setPinned] = useState(true);
+  const [toolbarVisible, setToolbarVisible] = useState(false);
+
+  const contentRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.add("lyrics-window");
@@ -74,6 +93,8 @@ export function DesktopLyrics() {
     return () => {
       disposed = true;
       unlisteners.forEach((unlisten) => unlisten());
+      if (hideTimerRef.current != null) window.clearTimeout(hideTimerRef.current);
+      if (idleTimerRef.current != null) window.clearTimeout(idleTimerRef.current);
       document.documentElement.classList.remove("lyrics-window");
     };
   }, []);
@@ -149,12 +170,121 @@ export function DesktopLyrics() {
     void tauri.lyricsToggle().catch(() => {});
   };
 
+  // ---- 悬停工具栏：仅在鼠标靠近歌词或工具栏时显示，自动隐藏 ----
+
+  const insideExpanded = (
+    el: HTMLElement | null,
+    x: number,
+    y: number,
+    padX: number,
+    padY: number,
+  ) => {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return false;
+    return (
+      x >= rect.left - padX &&
+      x <= rect.right + padX &&
+      y >= rect.top - padY &&
+      y <= rect.bottom + padY
+    );
+  };
+
+  const pointerOverToolbar = (x: number, y: number) =>
+    insideExpanded(toolbarRef.current, x, y, 24, 16);
+
+  const clearHideTimer = () => {
+    if (hideTimerRef.current != null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+
+  const clearIdleTimer = () => {
+    if (idleTimerRef.current != null) {
+      window.clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+  };
+
+  const scheduleHide = (delay: number) => {
+    clearHideTimer();
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      setToolbarVisible(false);
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && toolbarRef.current?.contains(active)) {
+        active.blur();
+      }
+    }, delay);
+  };
+
+  const scheduleIdleHide = () => {
+    clearIdleTimer();
+    idleTimerRef.current = window.setTimeout(() => {
+      idleTimerRef.current = null;
+      const pointer = lastPointerRef.current;
+      const focusInToolbar = toolbarRef.current?.contains(document.activeElement) ?? false;
+      if ((pointer && pointerOverToolbar(pointer.x, pointer.y)) || focusInToolbar) {
+        scheduleIdleHide();
+        return;
+      }
+      setToolbarVisible(false);
+    }, TOOLBAR_IDLE_HIDE_MS);
+  };
+
+  const handleMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const x = event.clientX;
+    const y = event.clientY;
+    lastPointerRef.current = { x, y };
+    const nearContent = insideExpanded(
+      contentRef.current,
+      x,
+      y,
+      CONTENT_NEAR_X,
+      CONTENT_NEAR_Y,
+    );
+    if (nearContent || pointerOverToolbar(x, y)) {
+      clearHideTimer();
+      setToolbarVisible(true);
+      scheduleIdleHide();
+    } else {
+      clearIdleTimer();
+      scheduleHide(280);
+    }
+  };
+
+  const handleMouseLeave = () => {
+    lastPointerRef.current = null;
+    clearIdleTimer();
+    scheduleHide(160);
+  };
+
+  const handleToolbarFocus = () => {
+    clearHideTimer();
+    setToolbarVisible(true);
+    scheduleIdleHide();
+  };
+
+  const handleToolbarBlur = (event: ReactFocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && toolbarRef.current?.contains(next)) return;
+    const pointer = lastPointerRef.current;
+    if (!pointer || !pointerOverToolbar(pointer.x, pointer.y)) {
+      clearIdleTimer();
+      scheduleHide(200);
+    }
+  };
+
   return (
     <div
       data-tauri-drag-region
-      className="group relative flex h-full w-full cursor-move flex-col items-center justify-center bg-transparent px-8 text-center select-none"
+      onMouseMove={handleMouseMove}
+      onMouseLeave={handleMouseLeave}
+      className="relative flex h-full w-full cursor-move flex-col items-center justify-center bg-transparent px-8 text-center select-none"
     >
       <div
+        ref={contentRef}
         data-tauri-drag-region
         className="flex max-w-full flex-col items-center justify-center gap-1 transition-opacity duration-150"
         style={{ opacity: opacity / 100 }}
@@ -189,8 +319,16 @@ export function DesktopLyrics() {
         ) : null}
       </div>
 
-      {/* 悬停工具栏：始终置顶 / 不透明度 / 隐藏 */}
-      <div className="absolute top-1.5 right-3 flex cursor-default items-center gap-1.5 rounded-full bg-black/60 px-2 py-1 text-white opacity-0 shadow-lg backdrop-blur-sm transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
+      {/* 悬停工具栏：始终置顶 / 不透明度 / 隐藏（鼠标靠近歌词时显示，移开自动隐藏） */}
+      <div
+        ref={toolbarRef}
+        data-visible={toolbarVisible}
+        onFocusCapture={handleToolbarFocus}
+        onBlurCapture={handleToolbarBlur}
+        className={`absolute top-1.5 right-3 flex cursor-default items-center gap-1.5 rounded-full bg-black/60 px-2 py-1 text-white shadow-lg backdrop-blur-sm transition-opacity duration-200 ${
+          toolbarVisible ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+        }`}
+      >
         <button
           type="button"
           onClick={togglePinned}
