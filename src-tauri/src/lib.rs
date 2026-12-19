@@ -99,6 +99,8 @@ pub fn run() {
             if let Err(err) = desktop::tray::setup(app.handle()) {
                 eprintln!("failed to setup system tray: {err}");
             }
+            // 恢复桌面歌词窗口的置顶设置（默认开启）
+            desktop::lyrics::apply_saved_always_on_top(app.handle());
             audio::spawn_ticker(app.handle().clone());
             desktop::mpris::setup(app.handle());
             desktop::shortcuts::setup(app.handle());

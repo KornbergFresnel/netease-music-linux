@@ -261,3 +261,15 @@ export function onTrayAction(handler: (action: string) => void): Promise<Unliste
 export function onDeeplinkOpen(handler: () => void): Promise<UnlistenFn> {
   return listen("deeplink://open", () => handler());
 }
+
+export interface SettingsChange {
+  key: string;
+  value: string;
+}
+
+/** 订阅设置变更（设置页与桌面歌词窗口之间实时同步，例如置顶开关与不透明度） */
+export function onSettingsChanged(
+  handler: (change: SettingsChange) => void,
+): Promise<UnlistenFn> {
+  return listen<SettingsChange>("settings://changed", (event) => handler(event.payload));
+}

@@ -6,6 +6,7 @@ import {
   Captions,
   Check,
   Database,
+  Droplet,
   Keyboard,
   LogIn,
   LogOut,
@@ -14,12 +15,13 @@ import {
   Moon,
   Network,
   Palette,
+  Pin,
   Radio,
   ShieldCheck,
   Sun,
   Trash2,
 } from "lucide-react";
-import { tauri, type CacheKind } from "../api/tauri";
+import { onSettingsChanged, tauri, type CacheKind } from "../api/tauri";
 import { PageHeader, PlaceholderCard } from "../components/PageHeader";
 import { cn, formatBytes } from "../lib/format";
 import { THEME_PALETTES, type ThemeMode, type ThemeSwatch } from "../lib/theme";
@@ -381,7 +383,16 @@ function DesktopIntegrationCard() {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [lyricsError, setLyricsError] = useState<string | null>(null);
   const [notifications, setNotifications] = useSetting("notifications_enabled", "1");
+  const [lyricsPinned, setLyricsPinned] = useSetting("lyrics_always_on_top", "1");
+  const [lyricsOpacity, setLyricsOpacity] = useSetting("lyrics_opacity", "100");
   const notificationsOn = !["0", "false"].includes(notifications.trim());
+  const lyricsPinnedOn = !["0", "false", "off", "no"].includes(
+    lyricsPinned.trim().toLowerCase(),
+  );
+  const parsedOpacity = Number(lyricsOpacity);
+  const opacityValue = Number.isFinite(parsedOpacity)
+    ? Math.min(100, Math.max(20, Math.round(parsedOpacity / 5) * 5))
+    : 100;
 
   const toggleLyrics = async () => {
     try {
@@ -401,7 +412,9 @@ function DesktopIntegrationCard() {
             <Captions className="size-4 shrink-0 text-accent" />
             <div>
               <div className="text-text">桌面歌词悬浮窗</div>
-              <div className="text-xs">独立透明置顶窗口，跟随播放进度显示当前歌词行与翻译</div>
+              <div className="text-xs">
+                独立透明窗口，跟随播放进度显示当前歌词行与翻译；悬停歌词窗口可快速置顶或调节不透明度
+              </div>
             </div>
           </div>
           <button
@@ -413,6 +426,48 @@ function DesktopIntegrationCard() {
           </button>
         </div>
         {lyricsError ? <div className="text-xs text-accent">{lyricsError}</div> : null}
+
+        <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+          <div className="flex items-center gap-2">
+            <Pin className="size-4 shrink-0 text-accent" />
+            <div>
+              <div className="text-text">始终置顶</div>
+              <div className="text-xs">
+                保持歌词窗口显示在其他应用之上；关闭后可能被其他窗口遮挡
+              </div>
+            </div>
+          </div>
+          <Toggle
+            checked={lyricsPinnedOn}
+            onChange={(next) => void setLyricsPinned(next ? "1" : "0")}
+            label="桌面歌词始终置顶"
+          />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+          <div className="flex items-center gap-2">
+            <Droplet className="size-4 shrink-0 text-accent" />
+            <div>
+              <div className="text-text">歌词不透明度</div>
+              <div className="text-xs">数值越低越透明（20%–100%），修改后立即生效</div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <input
+              type="range"
+              min={20}
+              max={100}
+              step={5}
+              value={opacityValue}
+              onChange={(e) => void setLyricsOpacity(e.target.value)}
+              aria-label="桌面歌词不透明度"
+              className="w-36 cursor-pointer accent-[var(--accent)]"
+            />
+            <span className="w-10 text-right text-xs tabular-nums text-muted">
+              {opacityValue}%
+            </span>
+          </div>
+        </div>
 
         <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
           <div className="flex items-center gap-2">
@@ -678,10 +733,29 @@ function ProxyCard() {
 }
 
 export function Settings() {
+  const queryClient = useQueryClient();
   const appInfo = useQuery({
     queryKey: ["appInfo"],
     queryFn: tauri.appInfo,
   });
+
+  // 歌词窗口工具栏修改设置时，同步刷新设置页的显示值
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void onSettingsChanged(() => {
+      void queryClient.invalidateQueries({ queryKey: ["settings"] });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [queryClient]);
 
   return (
     <div className="mx-auto max-w-5xl px-8 py-8">
@@ -713,14 +787,7 @@ export function Settings() {
           <div className="flex flex-col">
             <InfoRow label="应用名称" value={appInfo.data?.name ?? "—"} />
             <InfoRow label="版本" value={appInfo.data?.version ?? "—"} />
-            <InfoRow
-              label="显示环境"
-              value={
-                appInfo.data
-                  ? `${appInfo.data.session_type}${appInfo.data.is_wayland ? "（桌面歌词不支持鼠标穿透）" : "（桌面歌词支持鼠标穿透）"}`
-                  : "—"
-              }
-            />
+            <InfoRow label="显示环境" value={appInfo.data?.session_type ?? "—"} />
           </div>
         </PlaceholderCard>
 
