@@ -2,7 +2,6 @@
 name = "netease-linux"
 version = "0.1.0"
 description = "网易云音乐 Ubuntu Desktop 客户端（Tauri v2）"
-authors = ["Ethan"]
 edition = "2021"
 
 [lib]
