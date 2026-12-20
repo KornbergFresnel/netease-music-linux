@@ -67,7 +67,7 @@
 从源码构建后（或获取到 `.deb` 安装包后）执行：
 
 ```bash
-sudo apt install "./src-tauri/target/release/bundle/deb/Netease Linux_0.1.0_amd64.deb"
+sudo apt install "./src-tauri/target/release/bundle/deb/Netease Linux_0.1.1_amd64.deb"
 ```
 
 安装完成后可在应用菜单中找到「网易云音乐」，同时会注册桌面启动器、图标、音频文件关联与 `netease://` 协议关联。卸载：
@@ -79,11 +79,11 @@ sudo apt remove netease-linux
 ### 使用 AppImage
 
 ```bash
-chmod +x "Netease Linux_0.1.0_amd64.AppImage"
-./"Netease Linux_0.1.0_amd64.AppImage"
+chmod +x "Netease Linux_0.1.1_amd64.AppImage"
+./"Netease Linux_0.1.1_amd64.AppImage"
 ```
 
-- 系统无 FUSE 时可使用 `./"Netease Linux_0.1.0_amd64.AppImage" --appimage-extract-and-run`
+- 系统无 FUSE 时可使用 `./"Netease Linux_0.1.1_amd64.AppImage" --appimage-extract-and-run`
 - AppImage 为单文件便携运行，不会自动注册桌面启动器、文件关联与协议关联；需要这些集成请使用 `.deb`
 
 ### 从源码运行与构建
