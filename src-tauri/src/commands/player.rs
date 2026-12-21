@@ -33,6 +33,10 @@ pub fn player_play_queue(
     tracks: Vec<Track>,
     start_index: Option<usize>,
 ) -> PlayerState {
+    if !tracks.is_empty() {
+        // 用户在前端播放了其他队列 → AI 推歌台让出播放控制权
+        crate::ai::station::on_external_queue(&app);
+    }
     audio::play_queue(&app, state.inner(), tracks, start_index.unwrap_or(0))
 }
 

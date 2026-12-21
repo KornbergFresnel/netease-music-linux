@@ -18,10 +18,16 @@ import {
   Pin,
   Radio,
   ShieldCheck,
+  Sparkles,
   Sun,
   Trash2,
 } from "lucide-react";
-import { onSettingsChanged, tauri, type CacheKind } from "../api/tauri";
+import {
+  onSettingsChanged,
+  tauri,
+  type CacheKind,
+  type LlmConfigView,
+} from "../api/tauri";
 import { PageHeader, PlaceholderCard } from "../components/PageHeader";
 import { cn, formatBytes } from "../lib/format";
 import { THEME_PALETTES, type ThemeMode, type ThemeSwatch } from "../lib/theme";
@@ -732,6 +738,219 @@ function ProxyCard() {
   );
 }
 
+function AiServiceCard() {
+  const queryClient = useQueryClient();
+  const configQuery = useQuery({
+    queryKey: ["llmConfig"],
+    queryFn: tauri.llmGetConfig,
+  });
+  const saved = configQuery.data;
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState<"save" | "test" | "clear" | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dirty && saved) {
+      setBaseUrl(saved.base_url);
+      setModel(saved.model);
+    }
+  }, [saved, dirty]);
+
+  const ready = Boolean(saved?.base_url && saved?.model && saved?.has_api_key);
+
+  /** 保存服务地址、模型与（可选）新密钥；返回最新配置。 */
+  const saveAll = async (): Promise<LlmConfigView> => {
+    let next: LlmConfigView;
+    const trimmedKey = apiKey.trim();
+    if (trimmedKey) {
+      next = await tauri.llmSetApiKey(trimmedKey);
+      queryClient.setQueryData(["llmConfig"], next);
+    }
+    next = await tauri.llmSetConfig(baseUrl, model);
+    queryClient.setQueryData(["llmConfig"], next);
+    setApiKey("");
+    setDirty(false);
+    return next;
+  };
+
+  const onSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy("save");
+    setError(null);
+    setMessage(null);
+    try {
+      await saveAll();
+      setMessage("AI 服务配置已保存");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onTest = async () => {
+    setBusy("test");
+    setError(null);
+    setMessage(null);
+    try {
+      await saveAll();
+      const reply = await tauri.llmTest();
+      const short = reply.replace(/\s+/g, " ").trim().slice(0, 40);
+      setMessage(
+        !short || short.includes("连接成功")
+          ? "连接成功，AI 服务已正常响应"
+          : `连接成功：${short}`,
+      );
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onClearKey = async () => {
+    setBusy("clear");
+    setError(null);
+    setMessage(null);
+    try {
+      const next = await tauri.llmClearApiKey();
+      queryClient.setQueryData(["llmConfig"], next);
+      setApiKey("");
+      setMessage("已清除保存的 API 密钥");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <PlaceholderCard title="AI 服务">
+      <form onSubmit={(event) => void onSubmit(event)} className="flex flex-col gap-3">
+        <div className="flex items-start gap-2">
+          <Sparkles className="mt-0.5 size-4 shrink-0 text-accent" />
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-text">
+              AI 推歌台服务
+              <span
+                className={cn(
+                  "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                  ready
+                    ? "bg-emerald-500/12 text-emerald-600"
+                    : "bg-surface-2 text-muted",
+                )}
+              >
+                {ready ? "已就绪" : "未配置"}
+              </span>
+            </div>
+            <div className="mt-0.5 text-xs">
+              用于理解你的音乐口味并挑选推荐歌曲。支持 DeepSeek、通义千问、Kimi、智谱、Ollama
+              等常见兼容服务，填写对应的服务地址、模型名称与 API 密钥即可。
+            </div>
+          </div>
+        </div>
+
+        <div className="grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-muted">服务地址</span>
+            <input
+              type="text"
+              value={baseUrl}
+              onChange={(e) => {
+                setBaseUrl(e.target.value);
+                setDirty(true);
+                setError(null);
+                setMessage(null);
+              }}
+              placeholder="例如 https://api.deepseek.com/v1"
+              aria-label="AI 服务地址"
+              spellCheck={false}
+              className="rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-text outline-none placeholder:text-muted focus:border-accent"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-muted">模型名称</span>
+            <input
+              type="text"
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value);
+                setDirty(true);
+                setError(null);
+                setMessage(null);
+              }}
+              placeholder="例如 deepseek-chat"
+              aria-label="AI 模型名称"
+              spellCheck={false}
+              className="rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-text outline-none placeholder:text-muted focus:border-accent"
+            />
+          </label>
+        </div>
+
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="text-muted">API 密钥</span>
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => {
+              setApiKey(e.target.value);
+              setError(null);
+              setMessage(null);
+            }}
+            placeholder={
+              saved?.has_api_key ? "已保存，如需更换请填写新的密钥" : "填写 AI 服务的 API 密钥"
+            }
+            aria-label="AI 服务 API 密钥"
+            autoComplete="off"
+            spellCheck={false}
+            className="rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-text outline-none placeholder:text-muted focus:border-accent"
+          />
+        </label>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="submit"
+            disabled={busy !== null}
+            className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
+          >
+            {busy === "save" ? "保存中…" : "保存"}
+          </button>
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void onTest()}
+            className="rounded-lg border border-border px-3 py-1.5 text-xs transition-colors hover:bg-hover disabled:opacity-50"
+          >
+            {busy === "test" ? "测试中…" : "保存并测试连接"}
+          </button>
+          {saved?.has_api_key ? (
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={() => void onClearKey()}
+              className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs transition-colors hover:bg-hover disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" />
+              {busy === "clear" ? "清除中…" : "清除密钥"}
+            </button>
+          ) : null}
+        </div>
+
+        {error ? <div className="text-xs text-accent">{error}</div> : null}
+        {message ? <div className="text-xs text-emerald-500">{message}</div> : null}
+
+        <div className="border-t border-border/60 pt-3 text-xs text-muted">
+          密钥仅保存在本机系统钥匙串中；使用 AI 推歌台时，你选择的歌单、歌曲信息与喜欢/不喜欢反馈会发送给所配置的服务用于生成推荐。
+        </div>
+      </form>
+    </PlaceholderCard>
+  );
+}
+
 export function Settings() {
   const queryClient = useQueryClient();
   const appInfo = useQuery({
@@ -759,7 +978,7 @@ export function Settings() {
 
   return (
     <div className="mx-auto max-w-5xl px-8 py-8">
-      <PageHeader title="设置" description="账号、外观与主题、播放与音质、桌面集成、缓存与网络代理" />
+      <PageHeader title="设置" description="账号、外观与主题、播放与音质、AI 服务、桌面集成、缓存与网络代理" />
 
       <div className="mb-4">
         <AccountCard />
@@ -771,6 +990,10 @@ export function Settings() {
 
       <div className="mb-4">
         <PlaybackCard />
+      </div>
+
+      <div className="mb-4">
+        <AiServiceCard />
       </div>
 
       <div className="mb-4">

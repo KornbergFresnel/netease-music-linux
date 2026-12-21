@@ -3,8 +3,9 @@
 //! 播放前先查缓存；未命中则从网易云 CDN 播放地址流式下载到 `.part` 临时文件，
 //! 校验通过后原子重命名为正式缓存文件。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use futures_util::StreamExt;
@@ -34,6 +35,8 @@ fn build_audio_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String
 pub struct AudioCache {
     dir: PathBuf,
     http: Arc<RwLock<reqwest::Client>>,
+    /// 按「曲目 + 音质」粒度的异步锁，避免预取与正式加载同时写同一个 `.part` 文件。
+    ensure_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 impl AudioCache {
@@ -48,6 +51,7 @@ impl AudioCache {
         Self {
             dir,
             http: Arc::new(RwLock::new(http)),
+            ensure_locks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -128,6 +132,7 @@ impl AudioCache {
     }
 
     /// 确保音频已缓存：命中直接返回路径，否则从 `url` 流式下载。
+    /// 同一曲目与音质的并发调用会串行化，后到者直接复用先完成的结果。
     pub async fn ensure(
         &self,
         url: &str,
@@ -135,6 +140,18 @@ impl AudioCache {
         level: &str,
         kind: &str,
     ) -> Result<PathBuf, PlaybackError> {
+        let key = format!("{track_id}_{level}");
+        let lock = {
+            let mut locks = self
+                .ensure_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            locks
+                .entry(key)
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        let _guard = lock.lock().await;
         if let Some(path) = self.find_cached(track_id, level) {
             return Ok(path);
         }

@@ -1,11 +1,12 @@
 import { useEffect } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { onPlayerState, onTrayAction } from "./api/tauri";
+import { onAiStationState, onPlayerState, onTrayAction } from "./api/tauri";
 import { LoginModal } from "./components/LoginModal";
 import { Toaster } from "./components/Toaster";
 import { PlayerBar } from "./components/PlayerBar";
 import { Sidebar } from "./components/Sidebar";
 import { initDeeplink } from "./lib/deeplink";
+import { AiStation } from "./pages/AiStation";
 import { Discover } from "./pages/Discover";
 import { LocalMusic } from "./pages/LocalMusic";
 import { Lyrics } from "./pages/Lyrics";
@@ -13,6 +14,7 @@ import { PlaylistDetail } from "./pages/PlaylistDetail";
 import { PrivateFm } from "./pages/PrivateFm";
 import { Search } from "./pages/Search";
 import { Settings } from "./pages/Settings";
+import { useAiStationStore } from "./stores/aiStation";
 import { useAuthStore } from "./stores/auth";
 import { usePlayerStore } from "./stores/player";
 import { useThemeStore } from "./stores/theme";
@@ -34,6 +36,8 @@ function CurrentPage() {
       return <Discover />;
     case "fm":
       return <PrivateFm />;
+    case "ai":
+      return <AiStation />;
     case "search":
       return <Search />;
     case "playlist":
@@ -54,6 +58,7 @@ export default function App() {
 
     void usePlayerStore.getState().init();
     void useAuthStore.getState().refresh();
+    void useAiStationStore.getState().refresh();
 
     // 主题：读取持久化设置并跟随主机明暗切换
     const disposeTheme = useThemeStore.getState().init();
@@ -63,6 +68,13 @@ export default function App() {
       if (disposed) unlisten();
       else unlisteners.push(unlisten);
     });
+
+    void onAiStationState((state) => useAiStationStore.getState().setSnapshot(state)).then(
+      (unlisten) => {
+        if (disposed) unlisten();
+        else unlisteners.push(unlisten);
+      },
+    );
 
     // 外部唤起：netease:// 协议链接与本地音频文件
     void initDeeplink().then((unlisten) => {

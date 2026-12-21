@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod audio;
 pub mod commands;
 pub mod desktop;
@@ -11,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
 
+use crate::ai::llm::LlmClient;
+use crate::ai::station::AiStation;
 use crate::audio::{AudioCache, AudioEngine, PlayerState};
 use crate::ncm_api::NcmClient;
 use crate::storage::Storage;
@@ -25,6 +28,10 @@ pub struct AppState {
     pub audio: AudioEngine,
     /// 音频下载与本地缓存（`<cache>/audio`）。
     pub cache: AudioCache,
+    /// AI 服务客户端（OpenAI 兼容对话接口；密钥存钥匙串）。
+    pub llm: LlmClient,
+    /// AI 推歌台：偏好画像、候选池、队列与反馈演化。
+    pub ai_station: AiStation,
     /// 音源加载序号：每次切歌/重载自增，用于丢弃过期的异步加载结果。
     pub load_seq: AtomicU64,
     /// 托盘「退出」时置位，使 close 拦截放行真正的退出。
@@ -64,6 +71,9 @@ pub fn run() {
             let storage = Storage::init()?;
             let ncm = Arc::new(NcmClient::new(storage.config_dir())?);
             let cache = AudioCache::new(storage.cache_dir().join("audio"));
+            let llm = LlmClient::new(storage.config_dir())
+                .map_err(|err| std::io::Error::other(err))?;
+            let ai_station = AiStation::new(&storage);
             // 恢复持久化的网络代理设置（无效则忽略并直连）
             let saved_proxy = storage
                 .get_setting(crate::ncm_api::proxy::PROXY_SETTING_KEY)
@@ -75,6 +85,9 @@ pub fn run() {
                     Ok(()) => {
                         if let Err(err) = cache.set_proxy(Some(&saved_proxy)) {
                             eprintln!("saved proxy not applied to audio cache: {err}");
+                        }
+                        if let Err(err) = llm.set_proxy(Some(&saved_proxy)) {
+                            eprintln!("saved proxy not applied to AI client: {err}");
                         }
                     }
                     Err(err) => eprintln!("saved proxy ignored: {err}"),
@@ -88,6 +101,8 @@ pub fn run() {
                 ncm,
                 audio,
                 cache,
+                llm,
+                ai_station,
                 load_seq: AtomicU64::new(0),
                 quitting: AtomicBool::new(false),
                 pending_open: Mutex::new(Vec::new()),
@@ -161,6 +176,18 @@ pub fn run() {
             commands::local_music_scan,
             commands::local_music_read_files,
             commands::deeplink_take_pending,
+            commands::llm_get_config,
+            commands::llm_set_config,
+            commands::llm_set_api_key,
+            commands::llm_clear_api_key,
+            commands::llm_test,
+            commands::ai_station_snapshot,
+            commands::ai_station_initialize,
+            commands::ai_station_start,
+            commands::ai_station_reset,
+            commands::ai_station_like,
+            commands::ai_station_dislike,
+            commands::ai_station_skip,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Netease Linux");

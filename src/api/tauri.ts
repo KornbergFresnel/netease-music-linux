@@ -174,6 +174,60 @@ export interface LocalScanResult {
   errors: string[];
 }
 
+// ---------------------------------------------------------------------------
+// AI 服务与 AI 推歌台
+// ---------------------------------------------------------------------------
+
+export interface LlmConfigView {
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+}
+
+export interface TasteProfile {
+  summary: string;
+  favorite_artists: string[];
+  keywords: string[];
+  avoid: string[];
+}
+
+export type FeedbackKind = "like" | "dislike" | "skip" | "unavailable";
+
+export interface StationPick {
+  song: Song;
+  reason: string;
+}
+
+export interface StationHistoryItem {
+  song: Song;
+  reason: string;
+  feedback: FeedbackKind | null;
+  played_at: number;
+}
+
+export interface AiStationSnapshot {
+  /** AI 服务是否已配置完整（服务地址、模型、密钥） */
+  configured: boolean;
+  has_seeds: boolean;
+  seed_playlists: number[];
+  seed_songs: number[];
+  profile: TasteProfile | null;
+  /** 正在准备偏好或挑选首批歌曲（暖启动 / 恢复播放） */
+  warming: boolean;
+  warming_text: string | null;
+  /** 推歌台当前是否掌控播放队列 */
+  active: boolean;
+  /** 正在后台挑选下一批歌曲 */
+  fetching: boolean;
+  /** 正在根据反馈更新口味画像 */
+  updating_profile: boolean;
+  current: StationPick | null;
+  current_feedback: FeedbackKind | null;
+  queue: StationPick[];
+  history: StationHistoryItem[];
+  error: string | null;
+}
+
 export const tauri = {
   appInfo: () => invoke<AppInfo>("app_info"),
 
@@ -245,6 +299,26 @@ export const tauri = {
 
   // 外部唤起（协议 / 文件关联）
   deeplinkTakePending: () => invoke<string[]>("deeplink_take_pending"),
+
+  // AI 服务配置
+  llmGetConfig: () => invoke<LlmConfigView>("llm_get_config"),
+  llmSetConfig: (baseUrl: string, model: string) =>
+    invoke<LlmConfigView>("llm_set_config", { baseUrl, model }),
+  llmSetApiKey: (apiKey: string) => invoke<LlmConfigView>("llm_set_api_key", { apiKey }),
+  llmClearApiKey: () => invoke<LlmConfigView>("llm_clear_api_key"),
+  llmTest: () => invoke<string>("llm_test"),
+
+  // AI 推歌台
+  aiStationSnapshot: () => invoke<AiStationSnapshot>("ai_station_snapshot"),
+  aiStationInitialize: (playlistIds: number[], songIds: number[]) =>
+    invoke<AiStationSnapshot>("ai_station_initialize", { playlistIds, songIds }),
+  aiStationStart: () => invoke<AiStationSnapshot>("ai_station_start"),
+  aiStationReset: () => invoke<AiStationSnapshot>("ai_station_reset"),
+  aiStationLike: (songId: number, liked: boolean) =>
+    invoke<AiStationSnapshot>("ai_station_like", { songId, liked }),
+  aiStationDislike: (songId: number) =>
+    invoke<AiStationSnapshot>("ai_station_dislike", { songId }),
+  aiStationSkip: () => invoke<AiStationSnapshot>("ai_station_skip"),
 };
 
 /** 订阅播放器状态推送（Rust 侧每 250ms 或状态变化时发出） */
@@ -272,4 +346,11 @@ export function onSettingsChanged(
   handler: (change: SettingsChange) => void,
 ): Promise<UnlistenFn> {
   return listen<SettingsChange>("settings://changed", (event) => handler(event.payload));
+}
+
+/** 订阅 AI 推歌台状态变化（偏好更新、切歌、队列补充等） */
+export function onAiStationState(
+  handler: (state: AiStationSnapshot) => void,
+): Promise<UnlistenFn> {
+  return listen<AiStationSnapshot>("ai://state", (event) => handler(event.payload));
 }

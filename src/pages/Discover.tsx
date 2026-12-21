@@ -177,6 +177,13 @@ export function Discover() {
       action: () => setPage("fm"),
     },
     {
+      title: "AI 推歌台",
+      desc: "懂你的 AI 电台，边听边进化",
+      icon: Sparkles,
+      tint: "bg-violet-500/12 text-violet-500",
+      action: () => setPage("ai"),
+    },
+    {
       title: "排行榜",
       desc: "飙升榜、热歌榜、新歌榜等官方榜单",
       icon: TrendingUp,
@@ -217,7 +224,7 @@ export function Discover() {
       </section>
 
       {/* 功能入口 */}
-      <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-5">
         {features.map((feature) => {
           const Icon = feature.icon;
           return (

@@ -11,6 +11,7 @@ import {
   Radio,
   Search,
   Settings,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import { tauri } from "../api/tauri";
@@ -27,6 +28,7 @@ interface NavItem {
 const discoverNav: NavItem[] = [
   { key: "discover", label: "发现音乐", icon: Compass },
   { key: "fm", label: "私人 FM", icon: Radio },
+  { key: "ai", label: "AI 推歌台", icon: Sparkles },
   { key: "search", label: "搜索", icon: Search },
 ];
 

@@ -1,6 +1,6 @@
 //! 网易云业务命令：前端通过 `invoke("ncm_*")` 调用（异步命令，不阻塞 UI 线程）。
 
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::ncm_api::{
     Chart, LoginQr, Lyric, PlaylistDetail, PlaylistSummary, QrCheck, SearchResult, SessionInfo,
@@ -118,11 +118,14 @@ pub async fn ncm_liked_ids(
 
 #[tauri::command]
 pub async fn ncm_like_song(
+    app: AppHandle,
     state: State<'_, AppState>,
     track_id: u64,
     like: bool,
 ) -> Result<(), String> {
-    state.ncm.like_song(track_id, like).await.map_err(err)
+    state.ncm.like_song(track_id, like).await.map_err(err)?;
+    crate::ai::station::on_external_like(&app, track_id, like);
+    Ok(())
 }
 
 #[tauri::command]

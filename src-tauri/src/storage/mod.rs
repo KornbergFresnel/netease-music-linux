@@ -92,6 +92,12 @@ impl Storage {
         Ok(())
     }
 
+    pub fn delete_setting(&self, key: &str) -> Result<(), StorageError> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute("DELETE FROM settings WHERE key = ?1", params![key])?;
+        Ok(())
+    }
+
     pub fn get_all_settings(&self) -> Result<HashMap<String, String>, StorageError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare("SELECT key, value FROM settings")?;

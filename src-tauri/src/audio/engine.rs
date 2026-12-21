@@ -1,18 +1,24 @@
-//! rodio 音频输出封装：持有系统默认输出设备流（cpal）与当前曲目的 `Player`。
+//! rodio 音频输出封装：持有系统默认输出设备流（cpal）、当前曲目 `Player` 以及淡出中的旧播放器。
 //!
 //! rodio 0.23 的 `MixerDeviceSink` 内含 `cpal::Stream`（非 `Send`），必须在创建它的线程
 //! 上常驻；因此应用启动时在 setup 中调用 [`AudioEngine::new`]，并让 sink 与进程同生命周期，
 //! 其余部分只共享 `Send + Sync` 的 `Mixer` 与 `Player` 句柄。
+//!
+//! 交叉淡化：切歌时旧播放器被移入 `fading` 列表并启动后台线程线性降低音量，新播放器从 0
+//! 淡入到目标音量；淡出结束后后台线程停止并释放旧播放器，实现类似 Apple Music 的顺滑过渡。
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rodio::mixer::Mixer;
 use rodio::{Decoder, DeviceSinkBuilder, Player, Source};
 
 use crate::audio::PlaybackError;
+
+/// 淡入淡出音量更新的时间步长（毫秒）。
+const FADE_STEP_MS: u64 = 16;
 
 /// 单次加载的结果。
 pub enum LoadOutcome {
@@ -31,10 +37,135 @@ struct Inner {
     mixer: Option<Mixer>,
     init_error: Option<String>,
     output_desc: Option<String>,
-    player: Mutex<Option<Player>>,
+    player: Mutex<Option<Arc<Player>>>,
+    /// 正在淡出的旧播放器（淡出结束后由后台线程移除并停止）。
+    fading: Mutex<Vec<Arc<Player>>>,
     volume: Mutex<f32>,
     /// 当前有效的加载序号；用于在并发加载时丢弃过期结果。
     load_token: AtomicU64,
+    /// 当前曲目是否已启动「曲末自然淡出」。
+    end_fade: AtomicBool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FadeKind {
+    /// 新播放器淡入。
+    FadeIn,
+    /// 旧播放器淡出。
+    FadeOutOld,
+    /// 当前曲目在结尾淡出。
+    EndFade,
+}
+
+impl Inner {
+    fn volume_value(&self) -> f32 {
+        *self.volume.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_current(&self, player: &Arc<Player>) -> bool {
+        self.player
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|p| Arc::ptr_eq(p, player))
+            .unwrap_or(false)
+    }
+
+    fn is_fading(&self, player: &Arc<Player>) -> bool {
+        self.fading
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|p| Arc::ptr_eq(p, player))
+    }
+}
+
+fn ratio_of(player: &Player, base: f32) -> f32 {
+    if base > 0.001 {
+        (player.volume() / base).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn finish_fading(inner: &Inner, player: &Arc<Player>) {
+    let removed = {
+        let mut fading = inner.fading.lock().unwrap_or_else(|e| e.into_inner());
+        let before = fading.len();
+        fading.retain(|p| !Arc::ptr_eq(p, player));
+        fading.len() != before
+    };
+    if removed {
+        player.stop();
+    }
+}
+
+/// 在后台线程中按线性曲线把播放器音量从 `from_ratio` 平滑过渡到 `to_ratio`
+/// （相对主音量 `inner.volume` 的倍率，主音量变化时目标音量随之变化）。
+fn spawn_fade(
+    inner: Arc<Inner>,
+    player: Arc<Player>,
+    from_ratio: f32,
+    to_ratio: f32,
+    duration_ms: u64,
+    kind: FadeKind,
+) {
+    if duration_ms == 0 {
+        let base = inner.volume_value();
+        player.set_volume((base * to_ratio).clamp(0.0, 1.0));
+        if kind == FadeKind::FadeOutOld {
+            finish_fading(&inner, &player);
+        }
+        return;
+    }
+    let result = std::thread::Builder::new()
+        .name("audio-fade".into())
+        .spawn(move || {
+            let duration = Duration::from_millis(duration_ms.max(1));
+            let start = Instant::now();
+            loop {
+                match kind {
+                    FadeKind::FadeIn | FadeKind::EndFade => {
+                        if !inner.is_current(&player) {
+                            break;
+                        }
+                        if kind == FadeKind::EndFade && !inner.end_fade.load(Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                    FadeKind::FadeOutOld => {
+                        if !inner.is_fading(&player) {
+                            break;
+                        }
+                    }
+                }
+                let elapsed = start.elapsed().as_secs_f32();
+                let t = (elapsed / duration.as_secs_f32()).min(1.0);
+                let ratio = from_ratio + (to_ratio - from_ratio) * t;
+                let base = inner.volume_value();
+                player.set_volume((base * ratio).clamp(0.0, 1.0));
+                if t >= 1.0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(FADE_STEP_MS));
+            }
+            match kind {
+                FadeKind::FadeOutOld => finish_fading(&inner, &player),
+                FadeKind::FadeIn => {
+                    if inner.is_current(&player) {
+                        player.set_volume(inner.volume_value().clamp(0.0, 1.0));
+                    }
+                }
+                FadeKind::EndFade => {
+                    if inner.end_fade.load(Ordering::SeqCst) && inner.is_current(&player) {
+                        player.set_volume(0.0);
+                    }
+                }
+            }
+        });
+    if let Err(err) = result {
+        eprintln!("failed to spawn audio fade thread: {err}");
+    }
 }
 
 impl AudioEngine {
@@ -61,8 +192,10 @@ impl AudioEngine {
                 init_error,
                 output_desc,
                 player: Mutex::new(None),
+                fading: Mutex::new(Vec::new()),
                 volume: Mutex::new(0.8),
                 load_token: AtomicU64::new(0),
+                end_fade: AtomicBool::new(false),
             }),
         }
     }
@@ -87,6 +220,40 @@ impl AudioEngine {
         self.stop();
     }
 
+    /// 开始一次新的加载并让旧曲目平滑淡出（`fade_out_ms` > 0 时）。
+    /// 记录令牌为 `seq`；只有携带同一 `seq` 的加载方法才会替换播放器。
+    pub fn begin_load(&self, seq: u64, fade_out_ms: u64) {
+        self.inner.load_token.store(seq, Ordering::SeqCst);
+        self.inner.end_fade.store(false, Ordering::SeqCst);
+        let old = { self.lock_player().take() };
+        let Some(old) = old else {
+            return;
+        };
+        if fade_out_ms == 0 {
+            old.stop();
+            return;
+        }
+        let base = self.volume();
+        let start_ratio = ratio_of(&old, base);
+        {
+            let mut fading = self.lock_fading();
+            // 极快连续切歌时最多同时保留 2 个淡出中的旧播放器
+            while fading.len() >= 2 {
+                let stale = fading.remove(0);
+                stale.stop();
+            }
+            fading.push(old.clone());
+        }
+        spawn_fade(
+            self.inner.clone(),
+            old,
+            start_ratio,
+            0.0,
+            fade_out_ms,
+            FadeKind::FadeOutOld,
+        );
+    }
+
     /// 解码本地音频文件并替换当前播放器。返回 `Cancelled` 表示加载期间已有更新的请求。
     pub fn load_file(
         &self,
@@ -94,6 +261,18 @@ impl AudioEngine {
         start_ms: u64,
         autoplay: bool,
         seq: u64,
+    ) -> Result<LoadOutcome, PlaybackError> {
+        self.load_file_with_fade(path, start_ms, autoplay, seq, 0)
+    }
+
+    /// 与 [`Self::load_file`] 相同，但加载成功后用 `fade_in_ms` 从 0 平滑淡入。
+    pub fn load_file_with_fade(
+        &self,
+        path: &Path,
+        start_ms: u64,
+        autoplay: bool,
+        seq: u64,
+        fade_in_ms: u64,
     ) -> Result<LoadOutcome, PlaybackError> {
         let mixer = self.inner.mixer.as_ref().ok_or_else(|| {
             PlaybackError::Output(
@@ -112,8 +291,13 @@ impl AudioEngine {
             .map(|d| d.as_millis() as u64)
             .filter(|ms| *ms > 0);
 
-        let player = Player::connect_new(mixer);
-        player.set_volume(self.volume());
+        let player = Arc::new(Player::connect_new(mixer));
+        let base_volume = self.volume();
+        if fade_in_ms > 0 {
+            player.set_volume(0.0);
+        } else {
+            player.set_volume(base_volume);
+        }
         player.append(decoder);
         if start_ms > 0 {
             let _ = player.try_seek(Duration::from_millis(start_ms));
@@ -121,6 +305,7 @@ impl AudioEngine {
 
         let mut guard = self.lock_player();
         if self.inner.load_token.load(Ordering::SeqCst) != seq {
+            player.stop();
             return Ok(LoadOutcome::Cancelled);
         }
         if autoplay {
@@ -128,23 +313,88 @@ impl AudioEngine {
         } else {
             player.pause();
         }
-        *guard = Some(player);
+        self.inner.end_fade.store(false, Ordering::SeqCst);
+        if let Some(previous) = guard.replace(player.clone()) {
+            previous.stop();
+        }
+        drop(guard);
+
+        if fade_in_ms > 0 {
+            spawn_fade(
+                self.inner.clone(),
+                player,
+                0.0,
+                1.0,
+                fade_in_ms,
+                FadeKind::FadeIn,
+            );
+        }
         Ok(LoadOutcome::Loaded(total_ms))
     }
 
-    /// 停止当前播放并释放播放器。
+    /// 让当前曲目在 `ms` 毫秒内平滑淡出（用于队列末尾自然结束）。
+    /// 返回 `true` 表示本次调用真正启动了淡出。
+    pub fn fade_out_current(&self, ms: u64) -> bool {
+        let Some(player) = self.lock_player().as_ref().cloned() else {
+            return false;
+        };
+        if self.inner.end_fade.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let base = self.volume();
+        let start_ratio = ratio_of(&player, base);
+        spawn_fade(
+            self.inner.clone(),
+            player,
+            start_ratio,
+            0.0,
+            ms.max(1),
+            FadeKind::EndFade,
+        );
+        true
+    }
+
+    /// 取消曲末自然淡出并恢复当前音量（例如用户在结尾附近 Seek 回前面）。
+    pub fn cancel_end_fade(&self) {
+        if self.inner.end_fade.swap(false, Ordering::SeqCst) {
+            let base = self.volume();
+            if let Some(player) = self.lock_player().as_ref() {
+                player.set_volume(base);
+            }
+        }
+    }
+
+    /// 停止当前播放并释放全部播放器（包括正在淡出的旧播放器）。
     pub fn stop(&self) {
-        self.lock_player().take();
+        self.inner.end_fade.store(false, Ordering::SeqCst);
+        if let Some(player) = self.lock_player().take() {
+            player.stop();
+        }
+        let fading: Vec<Arc<Player>> = {
+            let mut guard = self.lock_fading();
+            std::mem::take(&mut *guard)
+        };
+        for player in fading {
+            player.stop();
+        }
     }
 
     pub fn pause(&self) {
         if let Some(player) = self.lock_player().as_ref() {
             player.pause();
         }
+        let fading = self.lock_fading();
+        for player in fading.iter() {
+            player.pause();
+        }
     }
 
     pub fn resume(&self) {
         if let Some(player) = self.lock_player().as_ref() {
+            player.play();
+        }
+        let fading = self.lock_fading();
+        for player in fading.iter() {
             player.play();
         }
     }
@@ -166,13 +416,15 @@ impl AudioEngine {
             .volume
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = volume;
-        if let Some(player) = self.lock_player().as_ref() {
-            player.set_volume(volume);
+        if !self.inner.end_fade.load(Ordering::SeqCst) {
+            if let Some(player) = self.lock_player().as_ref() {
+                player.set_volume(volume);
+            }
         }
     }
 
     pub fn volume(&self) -> f32 {
-        *self.inner.volume.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.volume_value()
     }
 
     pub fn position_ms(&self) -> Option<u64> {
@@ -193,8 +445,12 @@ impl AudioEngine {
         self.lock_player().is_some()
     }
 
-    fn lock_player(&self) -> MutexGuard<'_, Option<Player>> {
+    fn lock_player(&self) -> MutexGuard<'_, Option<Arc<Player>>> {
         self.inner.player.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_fading(&self) -> MutexGuard<'_, Vec<Arc<Player>>> {
+        self.inner.fading.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

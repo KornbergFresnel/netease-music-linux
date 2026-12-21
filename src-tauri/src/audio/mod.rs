@@ -15,7 +15,7 @@ pub mod cache;
 pub mod engine;
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::MutexGuard;
 use std::time::Duration;
 
@@ -37,6 +37,13 @@ pub const AUDIO_LEVEL_SETTING_KEY: &str = "audio_level";
 /// 音频缓存上限设置项（单位 MB，0 表示不限制）。
 pub const CACHE_LIMIT_SETTING_KEY: &str = "cache_limit_mb";
 pub const DEFAULT_CACHE_LIMIT_MB: u64 = 1024;
+/// 切歌与曲末交叉淡入淡出的时长（毫秒）
+pub const CROSSFADE_MS: u64 = 850;
+/// 距离曲目结束还有多少毫秒时开始预取下一首音频
+const PREFETCH_BEFORE_END_MS: u64 = 20_000;
+
+/// 最近一次已经发起预取的曲目 ID（避免每个 tick 重复触发同一首的预取）。
+static PREFETCH_TRACK_ID: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
 pub enum PlaybackError {
@@ -330,6 +337,17 @@ pub fn play_queue(
     snapshot
 }
 
+/// 向播放队列末尾追加曲目（不打断当前播放），用于 AI 推歌台持续补充待播歌曲。
+pub fn append_queue(app: &AppHandle, state: &AppState, tracks: Vec<Track>) -> PlayerState {
+    if tracks.is_empty() {
+        return snapshot(state);
+    }
+    let mut p = lock_player(state);
+    p.queue.extend(tracks);
+    emit(app, &p);
+    p.clone()
+}
+
 pub fn seek(app: &AppHandle, state: &AppState, position_ms: u64) -> PlayerState {
     let (snapshot, apply_engine) = {
         let mut p = lock_player(state);
@@ -352,6 +370,7 @@ pub fn seek(app: &AppHandle, state: &AppState, position_ms: u64) -> PlayerState 
         }
     };
     if apply_engine {
+        state.audio.cancel_end_fade();
         if let Err(err) = state.audio.seek(snapshot.position_ms) {
             eprintln!("seek failed: {err}");
         }
@@ -472,7 +491,7 @@ fn dispatch_load(app: &AppHandle, snapshot: PlayerState, start_ms: u64) {
     let seq = {
         let state = app.state::<AppState>();
         let seq = state.load_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        state.audio.cancel_pending(seq);
+        state.audio.begin_load(seq, CROSSFADE_MS);
         seq
     };
     emit(app, &snapshot);
@@ -517,7 +536,7 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
             );
             return;
         }
-        match audio.load_file(&path, start_ms, true, seq) {
+        match audio.load_file_with_fade(&path, start_ms, true, seq, CROSSFADE_MS) {
             Ok(LoadOutcome::Cancelled) => {}
             Ok(LoadOutcome::Loaded(actual_ms)) => {
                 finish_loaded(&app, seq, track.id, start_ms, actual_ms)
@@ -569,7 +588,7 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
         return;
     }
 
-    match audio.load_file(&path, start_ms, true, seq) {
+    match audio.load_file_with_fade(&path, start_ms, true, seq, CROSSFADE_MS) {
         Ok(LoadOutcome::Cancelled) => {}
         Ok(LoadOutcome::Loaded(actual_ms)) => {
             finish_loaded(&app, seq, track.id, start_ms, actual_ms)
@@ -614,6 +633,7 @@ fn finish_loaded(
     emit(app, &p);
     let track = p.track.clone();
     drop(p);
+    crate::ai::station::on_track_started(app, track_id);
     if let Some(track) = track {
         crate::desktop::notifications::notify_track_started(app, &track);
     }
@@ -631,6 +651,8 @@ fn finish_error(app: &AppHandle, seq: u64, track_id: u64, message: String) {
     p.status = PlaybackStatus::Error;
     p.error = Some(message);
     emit(app, &p);
+    drop(p);
+    crate::ai::station::on_track_error(app, track_id);
 }
 
 // ----------------------------------------------------------------------
@@ -646,6 +668,8 @@ enum TickAction {
 fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
     let mut action = TickAction::None;
+    let mut start_end_fade = false;
+    let mut prefetch: Option<Track> = None;
 
     {
         let mut p = lock_player(&state);
@@ -676,8 +700,43 @@ fn tick(app: &AppHandle) {
                     pos
                 };
             }
+            let remaining = p.duration_ms.saturating_sub(p.position_ms);
+            let has_duration = p.duration_ms > 0;
+
+            // 曲末提前一个交叉淡化窗口切到下一首，让旧曲淡出与新曲淡入重叠
+            if has_duration && remaining <= CROSSFADE_MS {
+                match p.repeat_mode {
+                    RepeatMode::One => action = TickAction::Reload,
+                    _ => {
+                        let len = p.queue.len();
+                        let current = p.current_index.unwrap_or(0);
+                        let at_end = current + 1 >= len;
+                        if len == 0 || (at_end && p.repeat_mode == RepeatMode::Off) {
+                            // 队列最后一首：在结尾平滑淡出后自然停止
+                            start_end_fade = true;
+                        } else {
+                            action = TickAction::Goto(p.next_index());
+                        }
+                    }
+                }
+            }
+
+            // 距离曲末约 20 秒时提前解析并下载下一首，保证交叉淡化时能立即解码
+            if matches!(action, TickAction::None)
+                && !start_end_fade
+                && has_duration
+                && remaining > CROSSFADE_MS
+                && remaining <= PREFETCH_BEFORE_END_MS
+            {
+                prefetch = next_prefetch_track(&p);
+            }
+
             emit(app, &p);
         }
+    }
+
+    if start_end_fade {
+        state.audio.fade_out_current(CROSSFADE_MS);
     }
 
     match action {
@@ -688,6 +747,72 @@ fn tick(app: &AppHandle) {
         TickAction::Goto(idx) => {
             play_index(app, &state, idx, 0);
         }
+    }
+
+    if let Some(track) = prefetch {
+        spawn_prefetch(app.clone(), track);
+    }
+}
+
+/// 计算接下来要预取的曲目（仅顺序播放且存在明确下一首时）。
+fn next_prefetch_track(p: &PlayerState) -> Option<Track> {
+    if p.shuffle || p.repeat_mode == RepeatMode::One {
+        return None;
+    }
+    let len = p.queue.len();
+    if len == 0 {
+        return None;
+    }
+    let current = p.current_index.unwrap_or(0);
+    let next = if current + 1 < len {
+        current + 1
+    } else if p.repeat_mode == RepeatMode::All {
+        0
+    } else {
+        return None;
+    };
+    if next == current {
+        return None;
+    }
+    let track = p.queue.get(next)?;
+    if track.local_path.is_some() {
+        return None;
+    }
+    Some(track.clone())
+}
+
+/// 启动后台预取任务（同一曲目只触发一次，失败不影响正常播放时的回退加载）。
+fn spawn_prefetch(app: AppHandle, track: Track) {
+    let previous = PREFETCH_TRACK_ID.swap(track.id, Ordering::SeqCst);
+    if previous == track.id {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        prefetch_track_audio(app, track).await;
+    });
+}
+
+async fn prefetch_track_audio(app: AppHandle, track: Track) {
+    let (cache, ncm, level) = {
+        let state = app.state::<AppState>();
+        (
+            state.cache.clone(),
+            state.ncm.clone(),
+            current_level(&state.storage),
+        )
+    };
+    if cache.find_cached(track.id, &level).is_some() {
+        return;
+    }
+    match ncm.song_url(track.id, &level).await {
+        Ok(info) => {
+            if let Some(url) = info.url {
+                if let Err(err) = cache.ensure(&url, track.id, &level, &info.kind).await {
+                    eprintln!("prefetch track {} failed: {err}", track.id);
+                }
+            }
+        }
+        Err(err) => eprintln!("prefetch resolve track {} failed: {err}", track.id),
     }
 }
 
