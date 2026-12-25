@@ -1,7 +1,7 @@
 {
   "name": "netease-linux",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "网易云音乐 Ubuntu Desktop 客户端（Tauri v2）",
   "type": "module",
   "scripts": {

@@ -2,9 +2,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    configure_webkit_renderer();
     prefer_x11_backend_on_wayland();
     netease_linux_lib::run()
 }
+
+/// 关闭 WebKitGTK 的 DMA-BUF 渲染器。
+///
+/// WebKitGTK 默认启用 DMA-BUF 渲染器，在部分 NVIDIA / EGL 驱动环境下可能无法创建
+/// GBM EGL display，进程会直接中止（表现为点击应用图标偶尔打不开、没有任何窗口）。
+/// 这里默认退出该渲染器以走兼容渲染路径；如需强制启用，可显式设置环境变量
+/// `WEBKIT_DISABLE_DMABUF_RENDERER=0`。
+#[cfg(target_os = "linux")]
+fn configure_webkit_renderer() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn configure_webkit_renderer() {}
 
 /// 在 Wayland 会话中优先使用 X11（XWayland）后端。
 ///
