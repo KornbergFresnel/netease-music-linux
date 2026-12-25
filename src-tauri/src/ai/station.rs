@@ -138,6 +138,8 @@ pub struct StationHistoryItem {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AiStationSnapshot {
+    /// 快照版本号：每次生成快照严格递增，前端据此丢弃晚到的旧快照。
+    pub revision: u64,
     /// AI 服务是否已配置完整（服务地址、模型、密钥）。
     pub configured: bool,
     pub has_seeds: bool,
@@ -173,6 +175,8 @@ struct Inner {
     pref_lock: tokio::sync::Mutex<()>,
     epoch: AtomicU64,
     updating_count: AtomicUsize,
+    /// 快照版本号，保证命令返回与事件推送乱序时旧状态不会覆盖新状态
+    snapshot_revision: AtomicU64,
 }
 
 struct StationState {
@@ -272,6 +276,7 @@ impl AiStation {
                 pref_lock: tokio::sync::Mutex::new(()),
                 epoch: AtomicU64::new(0),
                 updating_count: AtomicUsize::new(0),
+                snapshot_revision: AtomicU64::new(0),
             }),
         }
     }
@@ -306,6 +311,11 @@ impl AiStation {
                 .and_then(|h| h.feedback)
         });
         AiStationSnapshot {
+            revision: self
+                .inner
+                .snapshot_revision
+                .fetch_add(1, Ordering::SeqCst)
+                + 1,
             configured: llm.is_configured(storage),
             has_seeds,
             seed_playlists,
@@ -707,11 +717,12 @@ impl AiStation {
             self.snapshot_locked(&state.storage, &state.llm, &s)
         };
         let tracks: Vec<Track> = picks.iter().map(|pick| song_to_track(&pick.song)).collect();
-        let _ = app.emit(STATION_STATE_EVENT, snap.clone());
+        let _ = app.emit(STATION_STATE_EVENT, snap);
         audio::set_shuffle(app, &state, false);
         audio::set_repeat_mode(app, &state, RepeatMode::Off);
         audio::play_queue(app, &state, tracks, 0);
-        Ok(snap)
+        // play_queue 会同步触发曲目切换回调（写入已播放历史），返回最新快照
+        Ok(self.snapshot(&state))
     }
 
     // ------------------------------------------------------------------
@@ -1194,11 +1205,12 @@ impl AiStation {
             }
             self.snapshot_locked(&state.storage, &state.llm, &s)
         };
-        let _ = app.emit(STATION_STATE_EVENT, snap.clone());
+        let _ = app.emit(STATION_STATE_EVENT, snap);
         if self.lock().active {
             self.advance_or_spawn(app);
         }
-        Ok(snap)
+        // 切歌在 advance_or_spawn 中同步更新了 current / queue，返回最新快照
+        Ok(self.snapshot(&state))
     }
 
     fn advance_or_spawn(&self, app: &AppHandle) {
@@ -1366,10 +1378,52 @@ impl AiStation {
 }
 
 // ----------------------------------------------------------------------
-// 播放器回调（由 audio 模块在曲目开始 / 失败 / 外部替换队列时调用）
+// 播放器回调（由 audio 模块在曲目切换 / 失败 / 外部替换队列时调用）
 // ----------------------------------------------------------------------
 
-pub fn on_track_started(app: &AppHandle, song_id: u64) {
+/// 把推歌台状态同步到播放器切换到的曲目上。返回是否需要持久化历史记录。
+fn sync_station_track(s: &mut StationState, song_id: u64) -> bool {
+    let mut history_changed = false;
+    let current_id = s.current.as_ref().map(|p| p.song.id);
+    if current_id == Some(song_id) {
+        if s.history.last().map(|h| h.song.id) != Some(song_id) {
+            if let Some(pick) = s.current.clone() {
+                push_history(s, &pick, None);
+                history_changed = true;
+            }
+        }
+    } else if let Some(pos) = s.queue.iter().position(|pick| pick.song.id == song_id) {
+        let pick = s.queue.remove(pos);
+        s.current = Some(pick.clone());
+        push_history(s, &pick, None);
+        history_changed = true;
+    } else if let Some(item) = s
+        .history
+        .iter()
+        .rev()
+        .find(|item| item.song.id == song_id)
+        .cloned()
+    {
+        // 用户按「上一首」回到历史曲目
+        s.current = Some(StationPick {
+            song: item.song,
+            reason: item.reason,
+        });
+    } else {
+        // 出现了不属于推歌台队列的曲目
+        s.active = false;
+        s.current = None;
+        s.queue.clear();
+    }
+    history_changed
+}
+
+/// 播放器切换到某首曲目（发起加载）时同步推歌台的当前曲目与待播队列。
+///
+/// 必须在切歌发起时立即调用，而不是等新曲目解码完成后再更新，
+/// 否则加载期间前端显示的仍是上一首，与播放器实际曲目和播放状态错位。
+/// 若新曲目后续加载失败，[`on_track_error`] 会将其标记为「无法播放」并继续切歌。
+pub fn on_track_switched(app: &AppHandle, song_id: u64) {
     let app_state = app.state::<AppState>();
     let station = app_state.ai_station.clone();
     let need_more;
@@ -1378,39 +1432,7 @@ pub fn on_track_started(app: &AppHandle, song_id: u64) {
         if !s.active {
             return;
         }
-        let mut history_changed = false;
-        let current_id = s.current.as_ref().map(|p| p.song.id);
-        if current_id == Some(song_id) {
-            if s.history.last().map(|h| h.song.id) != Some(song_id) {
-                if let Some(pick) = s.current.clone() {
-                    push_history(&mut s, &pick, None);
-                    history_changed = true;
-                }
-            }
-        } else if let Some(pos) = s.queue.iter().position(|pick| pick.song.id == song_id) {
-            let pick = s.queue.remove(pos);
-            s.current = Some(pick.clone());
-            push_history(&mut s, &pick, None);
-            history_changed = true;
-        } else if let Some(item) = s
-            .history
-            .iter()
-            .rev()
-            .find(|item| item.song.id == song_id)
-            .cloned()
-        {
-            // 用户按「上一首」回到历史曲目
-            s.current = Some(StationPick {
-                song: item.song,
-                reason: item.reason,
-            });
-        } else {
-            // 出现了不属于推歌台队列的曲目
-            s.active = false;
-            s.current = None;
-            s.queue.clear();
-        }
-        if history_changed {
+        if sync_station_track(&mut s, song_id) {
             s.persist_history(&app_state.storage);
         }
         need_more = s.active && s.queue.len() < PREFETCH_MIN_UPCOMING;
@@ -2133,6 +2155,106 @@ mod tests {
         assert!(vip_ids.contains(&1));
         assert!(!vip_ids.contains(&3));
         assert!(!ids.contains(&4));
+    }
+
+    #[test]
+    fn track_switched_moves_queued_pick_to_current() {
+        let mut s = station_state(1);
+        s.queue = vec![
+            StationPick {
+                song: song(2, "B", "歌手乙", 0),
+                reason: "r2".into(),
+            },
+            StationPick {
+                song: song(3, "C", "歌手丙", 0),
+                reason: "r3".into(),
+            },
+        ];
+        let history_changed = sync_station_track(&mut s, 2);
+        assert!(history_changed);
+        assert_eq!(s.current.as_ref().unwrap().song.id, 2);
+        assert_eq!(
+            s.queue.iter().map(|p| p.song.id).collect::<Vec<_>>(),
+            vec![3]
+        );
+        assert_eq!(s.history.len(), 1);
+        assert_eq!(s.history[0].song.id, 2);
+        assert!(s.history[0].feedback.is_none());
+    }
+
+    #[test]
+    fn track_switched_to_same_current_records_history_once() {
+        let mut s = station_state(1);
+        assert!(sync_station_track(&mut s, 1));
+        assert_eq!(s.history.len(), 1);
+        assert!(!sync_station_track(&mut s, 1));
+        assert_eq!(s.history.len(), 1);
+    }
+
+    #[test]
+    fn track_switched_back_to_history_keeps_queue() {
+        let mut s = station_state(2);
+        s.queue = vec![StationPick {
+            song: song(3, "C", "歌手丙", 0),
+            reason: "r3".into(),
+        }];
+        s.history = vec![
+            StationHistoryItem {
+                song: song(1, "A", "歌手甲", 0),
+                reason: "r1".into(),
+                feedback: Some(FeedbackKind::Skip),
+                played_at: 0,
+            },
+            StationHistoryItem {
+                song: song(2, "B", "歌手乙", 0),
+                reason: "r2".into(),
+                feedback: None,
+                played_at: 1,
+            },
+        ];
+        assert!(!sync_station_track(&mut s, 1));
+        assert_eq!(s.current.as_ref().unwrap().song.id, 1);
+        assert_eq!(s.queue.len(), 1);
+    }
+
+    #[test]
+    fn track_switched_to_unknown_deactivates_station() {
+        let mut s = station_state(1);
+        s.queue = vec![StationPick {
+            song: song(2, "B", "歌手乙", 0),
+            reason: "r2".into(),
+        }];
+        sync_station_track(&mut s, 999);
+        assert!(!s.active);
+        assert!(s.current.is_none());
+        assert!(s.queue.is_empty());
+    }
+
+    fn station_state(current_id: u64) -> StationState {
+        StationState {
+            seeds: None,
+            profile: None,
+            history: Vec::new(),
+            queue: Vec::new(),
+            current: Some(StationPick {
+                song: song(current_id, "当前", "歌手", 0),
+                reason: String::new(),
+            }),
+            active: true,
+            warming: false,
+            warming_text: None,
+            fetching: false,
+            error: None,
+            candidates: Vec::new(),
+            pool_revision: 0,
+            profile_revision: 0,
+            pool_fetched_at: None,
+            refresh_round: 0,
+            seed_catalog: HashSet::new(),
+            failed_ids: HashSet::new(),
+            feedback_revision: 0,
+            last_profile_attempt_revision: 0,
+        }
     }
 
     #[test]

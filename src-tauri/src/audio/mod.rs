@@ -548,6 +548,7 @@ fn dispatch_load(app: &AppHandle, snapshot: PlayerState, start_ms: u64) {
     let Some(track) = snapshot.track.clone() else {
         return;
     };
+    let track_id = track.id;
     let (seq, fade_ms) = {
         let state = app.state::<AppState>();
         let fade_ms = current_fade_ms(&state.storage);
@@ -557,6 +558,8 @@ fn dispatch_load(app: &AppHandle, snapshot: PlayerState, start_ms: u64) {
     };
     prefetch::cancel(app);
     emit(app, &snapshot);
+    // 切歌发起即同步推歌台当前曲目，避免等待解码/缓存加载期间界面与实际播放错位
+    crate::ai::station::on_track_switched(app, track_id);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         run_load(app, seq, track, start_ms, fade_ms).await;
@@ -706,7 +709,6 @@ fn finish_loaded(
     drop(p);
     // 当前曲目开始播放后，后台预加载队列中接下来的曲目
     prefetch::refresh(app);
-    crate::ai::station::on_track_started(app, track_id);
     if let Some(track) = track {
         crate::desktop::notifications::notify_track_started(app, &track);
     }

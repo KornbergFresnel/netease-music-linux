@@ -206,6 +206,8 @@ export interface StationHistoryItem {
 }
 
 export interface AiStationSnapshot {
+  /** 快照版本号：每次生成严格递增，用于丢弃乱序到达的旧快照 */
+  revision: number;
   /** AI 服务是否已配置完整（服务地址、模型、密钥） */
   configured: boolean;
   has_seeds: boolean;
