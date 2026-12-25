@@ -33,6 +33,16 @@ pub fn settings_set(
         lyrics::apply_always_on_top(&app, lyrics::setting_enabled(Some(&value)));
     }
 
+    // 预加载开关与音质变化立即反映到后台预加载队列
+    if key == crate::audio::prefetch::PRELOAD_SETTING_KEY {
+        crate::audio::prefetch::set_enabled(
+            &app,
+            crate::audio::prefetch::parse_enabled_value(&value),
+        );
+    } else if key == crate::audio::AUDIO_LEVEL_SETTING_KEY {
+        crate::audio::prefetch::refresh(&app);
+    }
+
     // 通知其他窗口（主窗口设置页 / 桌面歌词窗口）实时同步设置变化
     let _ = app.emit(
         "settings://changed",

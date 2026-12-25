@@ -140,6 +140,23 @@ impl AudioCache {
         level: &str,
         kind: &str,
     ) -> Result<PathBuf, PlaybackError> {
+        self.ensure_cancellable(url, track_id, level, kind, || false)
+            .await
+    }
+
+    /// 与 [`Self::ensure`] 相同，但下载过程中会周期检查 `should_cancel`，
+    /// 返回 `true` 时中止下载并清理 `.part` 临时文件（用于取消过期的预加载）。
+    pub async fn ensure_cancellable<F>(
+        &self,
+        url: &str,
+        track_id: u64,
+        level: &str,
+        kind: &str,
+        should_cancel: F,
+    ) -> Result<PathBuf, PlaybackError>
+    where
+        F: Fn() -> bool + Send + Sync,
+    {
         let key = format!("{track_id}_{level}");
         let lock = {
             let mut locks = self
@@ -159,12 +176,15 @@ impl AudioCache {
             return Err(PlaybackError::Message("播放地址格式无效".into()));
         }
 
+        if should_cancel() {
+            return Err(PlaybackError::Cancelled);
+        }
         let ext = normalize_ext(kind);
         let path = self.dir.join(format!("{track_id}_{level}.{ext}"));
         let tmp = self.dir.join(format!("{track_id}_{level}.{ext}.part"));
         let _ = tokio::fs::remove_file(&tmp).await;
 
-        match self.download(url, &tmp).await {
+        match self.download(url, &tmp, &should_cancel).await {
             Ok(size) => {
                 tokio::fs::rename(&tmp, &path).await?;
                 eprintln!(
@@ -180,7 +200,18 @@ impl AudioCache {
         }
     }
 
-    async fn download(&self, url: &str, dest: &Path) -> Result<u64, PlaybackError> {
+    async fn download<F>(
+        &self,
+        url: &str,
+        dest: &Path,
+        should_cancel: &F,
+    ) -> Result<u64, PlaybackError>
+    where
+        F: Fn() -> bool + Send + Sync,
+    {
+        if should_cancel() {
+            return Err(PlaybackError::Cancelled);
+        }
         let http = self
             .http
             .read()
@@ -191,6 +222,9 @@ impl AudioCache {
             .header(reqwest::header::REFERER, "https://music.163.com/")
             .send()
             .await?;
+        if should_cancel() {
+            return Err(PlaybackError::Cancelled);
+        }
         let status = response.status();
         if !status.is_success() {
             return Err(PlaybackError::Message(format!(
@@ -215,6 +249,9 @@ impl AudioCache {
         let mut stream = response.bytes_stream();
         let mut total: u64 = 0;
         while let Some(chunk) = stream.next().await {
+            if should_cancel() {
+                return Err(PlaybackError::Cancelled);
+            }
             let bytes = chunk?;
             total = total.saturating_add(bytes.len() as u64);
             if total > MAX_BYTES {

@@ -14,6 +14,7 @@ use tauri_plugin_window_state::StateFlags;
 
 use crate::ai::llm::LlmClient;
 use crate::ai::station::AiStation;
+use crate::audio::prefetch::PrefetchManager;
 use crate::audio::{AudioCache, AudioEngine, PlayerState};
 use crate::ncm_api::NcmClient;
 use crate::storage::Storage;
@@ -32,6 +33,8 @@ pub struct AppState {
     pub llm: LlmClient,
     /// AI 推歌台：偏好画像、候选池、队列与反馈演化。
     pub ai_station: AiStation,
+    /// 队列预加载协调器：后台提前下载接下来的曲目。
+    pub prefetch: PrefetchManager,
     /// 音源加载序号：每次切歌/重载自增，用于丢弃过期的异步加载结果。
     pub load_seq: AtomicU64,
     /// 托盘「退出」时置位，使 close 拦截放行真正的退出。
@@ -94,7 +97,9 @@ pub fn run() {
                 }
             }
             // 输出设备流必须在主线程创建并常驻
+            let preload_enabled = audio::prefetch::preload_enabled(&storage);
             let audio = AudioEngine::new();
+            let prefetch = PrefetchManager::new(preload_enabled);
             app.manage(AppState {
                 player: Mutex::new(PlayerState::default()),
                 storage,
@@ -103,6 +108,7 @@ pub fn run() {
                 cache,
                 llm,
                 ai_station,
+                prefetch,
                 load_seq: AtomicU64::new(0),
                 quitting: AtomicBool::new(false),
                 pending_open: Mutex::new(Vec::new()),
@@ -117,6 +123,7 @@ pub fn run() {
             // 恢复桌面歌词窗口的置顶设置（默认开启）
             desktop::lyrics::apply_saved_always_on_top(app.handle());
             audio::spawn_ticker(app.handle().clone());
+            audio::prefetch::spawn_worker(app.handle().clone());
             desktop::mpris::setup(app.handle());
             desktop::shortcuts::setup(app.handle());
             Ok(())

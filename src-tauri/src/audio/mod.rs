@@ -13,9 +13,10 @@
 
 pub mod cache;
 pub mod engine;
+pub mod prefetch;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::MutexGuard;
 use std::time::Duration;
 
@@ -37,18 +38,19 @@ pub const AUDIO_LEVEL_SETTING_KEY: &str = "audio_level";
 /// 音频缓存上限设置项（单位 MB，0 表示不限制）。
 pub const CACHE_LIMIT_SETTING_KEY: &str = "cache_limit_mb";
 pub const DEFAULT_CACHE_LIMIT_MB: u64 = 1024;
-/// 切歌与曲末交叉淡入淡出的时长（毫秒）
-pub const CROSSFADE_MS: u64 = 850;
-/// 距离曲目结束还有多少毫秒时开始预取下一首音频
-const PREFETCH_BEFORE_END_MS: u64 = 20_000;
-
-/// 最近一次已经发起预取的曲目 ID（避免每个 tick 重复触发同一首的预取）。
-static PREFETCH_TRACK_ID: AtomicU64 = AtomicU64::new(0);
+/// 歌曲渐入渐出时长设置项（毫秒，0 表示关闭）。
+pub const FADE_SETTING_KEY: &str = "audio_fade_ms";
+/// 默认渐入渐出时长（毫秒）。
+pub const DEFAULT_FADE_MS: u64 = 1000;
+/// 渐入渐出时长上限（毫秒）。
+pub const MAX_FADE_MS: u64 = 5000;
 
 #[derive(Debug, Error)]
 pub enum PlaybackError {
     #[error("{0}")]
     Message(String),
+    #[error("已取消")]
+    Cancelled,
     #[error("网络错误：{0}")]
     Network(#[from] reqwest::Error),
     #[error("文件读写失败：{0}")]
@@ -180,6 +182,35 @@ pub fn current_level(storage: &Storage) -> String {
     }
 }
 
+/// 解析渐入渐出时长设置：缺省/非法值回退到默认值，负数按关闭处理，过大值截断。
+pub fn parse_fade_ms(raw: Option<&str>) -> u64 {
+    match raw
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.parse::<i64>().ok())
+    {
+        Some(ms) if ms <= 0 => 0,
+        Some(ms) => (ms as u64).min(MAX_FADE_MS),
+        None => DEFAULT_FADE_MS,
+    }
+}
+
+/// 读取设置中的渐入渐出时长（毫秒）。
+pub fn current_fade_ms(storage: &Storage) -> u64 {
+    parse_fade_ms(storage.get_setting(FADE_SETTING_KEY).ok().flatten().as_deref())
+}
+
+/// 读取设置中的音频缓存上限（字节，0 表示不限制）。
+pub(crate) fn cache_limit_bytes(storage: &Storage) -> u64 {
+    let limit_mb = storage
+        .get_setting(CACHE_LIMIT_SETTING_KEY)
+        .ok()
+        .flatten()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_CACHE_LIMIT_MB);
+    limit_mb.saturating_mul(1024 * 1024)
+}
+
 fn lock_player(state: &AppState) -> MutexGuard<'_, PlayerState> {
     state.player.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -211,6 +242,7 @@ pub fn toggle_play(app: &AppHandle, state: &AppState) -> PlayerState {
         Resume,
         Load,
     }
+    let fade_ms = current_fade_ms(&state.storage);
     let (snapshot, action) = {
         let mut p = lock_player(state);
         let action = match p.status {
@@ -249,11 +281,11 @@ pub fn toggle_play(app: &AppHandle, state: &AppState) -> PlayerState {
     match action {
         Action::None => snapshot,
         Action::Pause => {
-            state.audio.pause();
+            state.audio.pause_with_fade(fade_ms);
             snapshot
         }
         Action::Resume => {
-            state.audio.resume();
+            state.audio.resume_with_fade(fade_ms);
             snapshot
         }
         Action::Load => {
@@ -342,10 +374,14 @@ pub fn append_queue(app: &AppHandle, state: &AppState, tracks: Vec<Track>) -> Pl
     if tracks.is_empty() {
         return snapshot(state);
     }
-    let mut p = lock_player(state);
-    p.queue.extend(tracks);
-    emit(app, &p);
-    p.clone()
+    let snapshot = {
+        let mut p = lock_player(state);
+        p.queue.extend(tracks);
+        emit(app, &p);
+        p.clone()
+    };
+    prefetch::refresh(app);
+    snapshot
 }
 
 pub fn seek(app: &AppHandle, state: &AppState, position_ms: u64) -> PlayerState {
@@ -391,17 +427,25 @@ pub fn set_volume(app: &AppHandle, state: &AppState, volume: f32) -> PlayerState
 }
 
 pub fn toggle_shuffle(app: &AppHandle, state: &AppState) -> PlayerState {
-    let mut p = lock_player(state);
-    p.toggle_shuffle();
-    emit(app, &p);
-    p.clone()
+    let snapshot = {
+        let mut p = lock_player(state);
+        p.toggle_shuffle();
+        emit(app, &p);
+        p.clone()
+    };
+    prefetch::refresh(app);
+    snapshot
 }
 
 pub fn cycle_repeat(app: &AppHandle, state: &AppState) -> PlayerState {
-    let mut p = lock_player(state);
-    p.cycle_repeat();
-    emit(app, &p);
-    p.clone()
+    let snapshot = {
+        let mut p = lock_player(state);
+        p.cycle_repeat();
+        emit(app, &p);
+        p.clone()
+    };
+    prefetch::refresh(app);
+    snapshot
 }
 
 /// 停止播放：保留队列与当前曲目，进度归零；再次播放会从头加载当前曲目。
@@ -417,29 +461,45 @@ pub fn stop(app: &AppHandle, state: &AppState) -> PlayerState {
         emit(app, &p);
         p.clone()
     };
+    let fade_ms = current_fade_ms(&state.storage);
     let seq = state.load_seq.fetch_add(1, Ordering::SeqCst) + 1;
-    state.audio.cancel_pending(seq);
+    state.audio.cancel_pending_with_fade(seq, fade_ms);
+    prefetch::cancel(app);
     snapshot
 }
 
 /// 设置随机播放开关（供 MPRIS `Shuffle` 属性等外部控制）。
 pub fn set_shuffle(app: &AppHandle, state: &AppState, shuffle: bool) -> PlayerState {
-    let mut p = lock_player(state);
-    if p.shuffle != shuffle {
-        p.shuffle = shuffle;
-        emit(app, &p);
+    let (snapshot, changed) = {
+        let mut p = lock_player(state);
+        let changed = p.shuffle != shuffle;
+        if changed {
+            p.shuffle = shuffle;
+            emit(app, &p);
+        }
+        (p.clone(), changed)
+    };
+    if changed {
+        prefetch::refresh(app);
     }
-    p.clone()
+    snapshot
 }
 
 /// 设置循环模式（供 MPRIS `LoopStatus` 属性等外部控制）。
 pub fn set_repeat_mode(app: &AppHandle, state: &AppState, mode: RepeatMode) -> PlayerState {
-    let mut p = lock_player(state);
-    if p.repeat_mode != mode {
-        p.repeat_mode = mode;
-        emit(app, &p);
+    let (snapshot, changed) = {
+        let mut p = lock_player(state);
+        let changed = p.repeat_mode != mode;
+        if changed {
+            p.repeat_mode = mode;
+            emit(app, &p);
+        }
+        (p.clone(), changed)
+    };
+    if changed {
+        prefetch::refresh(app);
     }
-    p.clone()
+    snapshot
 }
 
 // ----------------------------------------------------------------------
@@ -483,40 +543,35 @@ fn start_current(app: &AppHandle, state: &AppState, start_ms: u64) -> PlayerStat
     snapshot
 }
 
-/// 递增加载序号、停掉旧音频、广播 Buffering 状态，并启动异步加载任务。
+/// 递增加载序号、取消过期预加载、广播 Buffering 状态，并启动异步加载任务。
 fn dispatch_load(app: &AppHandle, snapshot: PlayerState, start_ms: u64) {
     let Some(track) = snapshot.track.clone() else {
         return;
     };
-    let seq = {
+    let (seq, fade_ms) = {
         let state = app.state::<AppState>();
+        let fade_ms = current_fade_ms(&state.storage);
         let seq = state.load_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        state.audio.begin_load(seq, CROSSFADE_MS);
-        seq
+        state.audio.begin_load(seq, fade_ms);
+        (seq, fade_ms)
     };
+    prefetch::cancel(app);
     emit(app, &snapshot);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_load(app, seq, track, start_ms).await;
+        run_load(app, seq, track, start_ms, fade_ms).await;
     });
 }
 
-async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
+async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64, fade_ms: u64) {
     let (ncm, cache, audio, level, cache_limit_bytes) = {
         let state = app.state::<AppState>();
-        let limit_mb = state
-            .storage
-            .get_setting(CACHE_LIMIT_SETTING_KEY)
-            .ok()
-            .flatten()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(DEFAULT_CACHE_LIMIT_MB);
         (
             state.ncm.clone(),
             state.cache.clone(),
             state.audio.clone(),
             current_level(&state.storage),
-            limit_mb.saturating_mul(1024 * 1024),
+            cache_limit_bytes(&state.storage),
         )
     };
 
@@ -532,16 +587,19 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
                 &app,
                 seq,
                 track.id,
+                fade_ms,
                 format!("本地文件不存在：{}", path.display()),
             );
             return;
         }
-        match audio.load_file_with_fade(&path, start_ms, true, seq, CROSSFADE_MS) {
+        match audio.load_file_with_fade(&path, start_ms, true, seq, fade_ms) {
             Ok(LoadOutcome::Cancelled) => {}
             Ok(LoadOutcome::Loaded(actual_ms)) => {
                 finish_loaded(&app, seq, track.id, start_ms, actual_ms)
             }
-            Err(err) => finish_error(&app, seq, track.id, format!("播放失败：{err}")),
+            Err(err) => {
+                finish_error(&app, seq, track.id, fade_ms, format!("播放失败：{err}"))
+            }
         }
         return;
     }
@@ -553,7 +611,13 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
         let info = match ncm.song_url(track.id, &level).await {
             Ok(info) => info,
             Err(err) => {
-                finish_error(&app, seq, track.id, format!("获取播放地址失败：{err}"));
+                finish_error(
+                    &app,
+                    seq,
+                    track.id,
+                    fade_ms,
+                    format!("获取播放地址失败：{err}"),
+                );
                 return;
             }
         };
@@ -565,6 +629,7 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
                 &app,
                 seq,
                 track.id,
+                fade_ms,
                 "无法获取播放地址（可能需要 VIP 或暂无版权）".into(),
             );
             return;
@@ -572,7 +637,13 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
         let path = match cache.ensure(&url, track.id, &level, &info.kind).await {
             Ok(path) => path,
             Err(err) => {
-                finish_error(&app, seq, track.id, format!("加载音频失败：{err}"));
+                finish_error(
+                    &app,
+                    seq,
+                    track.id,
+                    fade_ms,
+                    format!("加载音频失败：{err}"),
+                );
                 return;
             }
         };
@@ -588,7 +659,7 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
         return;
     }
 
-    match audio.load_file_with_fade(&path, start_ms, true, seq, CROSSFADE_MS) {
+    match audio.load_file_with_fade(&path, start_ms, true, seq, fade_ms) {
         Ok(LoadOutcome::Cancelled) => {}
         Ok(LoadOutcome::Loaded(actual_ms)) => {
             finish_loaded(&app, seq, track.id, start_ms, actual_ms)
@@ -598,7 +669,7 @@ async fn run_load(app: AppHandle, seq: u64, track: Track, start_ms: u64) {
             if matches!(&err, PlaybackError::Decode(_) | PlaybackError::Io(_)) {
                 let _ = std::fs::remove_file(&path);
             }
-            finish_error(&app, seq, track.id, format!("播放失败：{err}"));
+            finish_error(&app, seq, track.id, fade_ms, format!("播放失败：{err}"));
         }
     }
 }
@@ -633,13 +704,15 @@ fn finish_loaded(
     emit(app, &p);
     let track = p.track.clone();
     drop(p);
+    // 当前曲目开始播放后，后台预加载队列中接下来的曲目
+    prefetch::refresh(app);
     crate::ai::station::on_track_started(app, track_id);
     if let Some(track) = track {
         crate::desktop::notifications::notify_track_started(app, &track);
     }
 }
 
-fn finish_error(app: &AppHandle, seq: u64, track_id: u64, message: String) {
+fn finish_error(app: &AppHandle, seq: u64, track_id: u64, fade_ms: u64, message: String) {
     let state = app.state::<AppState>();
     let mut p = lock_player(&state);
     if state.load_seq.load(Ordering::SeqCst) != seq
@@ -652,6 +725,8 @@ fn finish_error(app: &AppHandle, seq: u64, track_id: u64, message: String) {
     p.error = Some(message);
     emit(app, &p);
     drop(p);
+    // 加载失败时旧曲目可能仍在播放（交叉淡化期间保留），将其淡出并停止
+    state.audio.stop_with_fade(fade_ms);
     crate::ai::station::on_track_error(app, track_id);
 }
 
@@ -667,9 +742,9 @@ enum TickAction {
 
 fn tick(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let fade_ms = current_fade_ms(&state.storage);
     let mut action = TickAction::None;
     let mut start_end_fade = false;
-    let mut prefetch: Option<Track> = None;
 
     {
         let mut p = lock_player(&state);
@@ -703,8 +778,8 @@ fn tick(app: &AppHandle) {
             let remaining = p.duration_ms.saturating_sub(p.position_ms);
             let has_duration = p.duration_ms > 0;
 
-            // 曲末提前一个交叉淡化窗口切到下一首，让旧曲淡出与新曲淡入重叠
-            if has_duration && remaining <= CROSSFADE_MS {
+            // 曲末提前一个淡入淡出窗口切到下一首，让旧曲淡出与新曲淡入重叠
+            if fade_ms > 0 && has_duration && remaining <= fade_ms {
                 match p.repeat_mode {
                     RepeatMode::One => action = TickAction::Reload,
                     _ => {
@@ -721,22 +796,12 @@ fn tick(app: &AppHandle) {
                 }
             }
 
-            // 距离曲末约 20 秒时提前解析并下载下一首，保证交叉淡化时能立即解码
-            if matches!(action, TickAction::None)
-                && !start_end_fade
-                && has_duration
-                && remaining > CROSSFADE_MS
-                && remaining <= PREFETCH_BEFORE_END_MS
-            {
-                prefetch = next_prefetch_track(&p);
-            }
-
             emit(app, &p);
         }
     }
 
     if start_end_fade {
-        state.audio.fade_out_current(CROSSFADE_MS);
+        state.audio.fade_out_current(fade_ms);
     }
 
     match action {
@@ -747,72 +812,6 @@ fn tick(app: &AppHandle) {
         TickAction::Goto(idx) => {
             play_index(app, &state, idx, 0);
         }
-    }
-
-    if let Some(track) = prefetch {
-        spawn_prefetch(app.clone(), track);
-    }
-}
-
-/// 计算接下来要预取的曲目（仅顺序播放且存在明确下一首时）。
-fn next_prefetch_track(p: &PlayerState) -> Option<Track> {
-    if p.shuffle || p.repeat_mode == RepeatMode::One {
-        return None;
-    }
-    let len = p.queue.len();
-    if len == 0 {
-        return None;
-    }
-    let current = p.current_index.unwrap_or(0);
-    let next = if current + 1 < len {
-        current + 1
-    } else if p.repeat_mode == RepeatMode::All {
-        0
-    } else {
-        return None;
-    };
-    if next == current {
-        return None;
-    }
-    let track = p.queue.get(next)?;
-    if track.local_path.is_some() {
-        return None;
-    }
-    Some(track.clone())
-}
-
-/// 启动后台预取任务（同一曲目只触发一次，失败不影响正常播放时的回退加载）。
-fn spawn_prefetch(app: AppHandle, track: Track) {
-    let previous = PREFETCH_TRACK_ID.swap(track.id, Ordering::SeqCst);
-    if previous == track.id {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        prefetch_track_audio(app, track).await;
-    });
-}
-
-async fn prefetch_track_audio(app: AppHandle, track: Track) {
-    let (cache, ncm, level) = {
-        let state = app.state::<AppState>();
-        (
-            state.cache.clone(),
-            state.ncm.clone(),
-            current_level(&state.storage),
-        )
-    };
-    if cache.find_cached(track.id, &level).is_some() {
-        return;
-    }
-    match ncm.song_url(track.id, &level).await {
-        Ok(info) => {
-            if let Some(url) = info.url {
-                if let Err(err) = cache.ensure(&url, track.id, &level, &info.kind).await {
-                    eprintln!("prefetch track {} failed: {err}", track.id);
-                }
-            }
-        }
-        Err(err) => eprintln!("prefetch resolve track {} failed: {err}", track.id),
     }
 }
 
@@ -881,5 +880,16 @@ mod tests {
         assert!(!state.muted);
         state.set_volume(2.0);
         assert_eq!(state.volume, 1.0);
+    }
+
+    #[test]
+    fn fade_ms_setting_parsing() {
+        assert_eq!(parse_fade_ms(None), DEFAULT_FADE_MS);
+        assert_eq!(parse_fade_ms(Some("")), DEFAULT_FADE_MS);
+        assert_eq!(parse_fade_ms(Some("abc")), DEFAULT_FADE_MS);
+        assert_eq!(parse_fade_ms(Some("0")), 0);
+        assert_eq!(parse_fade_ms(Some("-200")), 0);
+        assert_eq!(parse_fade_ms(Some(" 2000 ")), 2000);
+        assert_eq!(parse_fade_ms(Some("99999")), MAX_FADE_MS);
     }
 }

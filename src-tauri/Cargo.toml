@@ -1,6 +1,6 @@
 [package]
 name = "netease-linux"
-version = "0.2.0"
+version = "0.3.0"
 description = "网易云音乐 Ubuntu Desktop 客户端（Tauri v2）"
 edition = "2021"
 

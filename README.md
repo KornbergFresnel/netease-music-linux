@@ -30,6 +30,8 @@
 
 ### 播放与歌词
 - **完整播放控制**：播放 / 暂停、上一首 / 下一首、拖动进度、音量、随机播放、单曲循环 / 列表循环
+- **歌曲渐入渐出**：切歌时新旧曲目交叉淡化，暂停 / 继续播放与列表结尾平滑淡入淡出；可在设置中调整时长（关闭 / 0.5–3 秒）
+- **预加载后续歌曲**：播放当前曲目时后台提前下载队列中接下来的 2 首歌曲，切歌时无需等待；可在设置中关闭
 - **音质选择**：标准 / 较高 / 极高 / 无损，无版权或非 VIP 曲目自动降级
 - **本地缓存**：播放过的歌曲自动缓存，再次播放无需重新下载；可设置缓存上限并清理缓存
 - **网络代理**：支持 HTTP / HTTPS / SOCKS5 代理
@@ -67,7 +69,7 @@
 从源码构建后（或获取到 `.deb` 安装包后）执行：
 
 ```bash
-sudo apt install "./src-tauri/target/release/bundle/deb/Netease Linux_0.2.0_amd64.deb"
+sudo apt install "./src-tauri/target/release/bundle/deb/Netease Linux_0.3.0_amd64.deb"
 ```
 
 安装完成后可在应用菜单中找到「网易云音乐」，同时会注册桌面启动器、图标、音频文件关联与 `netease://` 协议关联。卸载：
@@ -79,11 +81,11 @@ sudo apt remove netease-linux
 ### 使用 AppImage
 
 ```bash
-chmod +x "Netease Linux_0.2.0_amd64.AppImage"
-./"Netease Linux_0.2.0_amd64.AppImage"
+chmod +x "Netease Linux_0.3.0_amd64.AppImage"
+./"Netease Linux_0.3.0_amd64.AppImage"
 ```
 
-- 系统无 FUSE 时可使用 `./"Netease Linux_0.2.0_amd64.AppImage" --appimage-extract-and-run`
+- 系统无 FUSE 时可使用 `./"Netease Linux_0.3.0_amd64.AppImage" --appimage-extract-and-run`
 - AppImage 为单文件便携运行，不会自动注册桌面启动器、文件关联与协议关联；需要这些集成请使用 `.deb`
 
 ### 从源码运行与构建
@@ -122,7 +124,7 @@ npm run tauri build -- --bundles appimage
   xdg-open "netease://fm"
   ```
 
-- **设置**：可调整外观与主题、在线播放音质、桌面歌词（含始终置顶与不透明度）、切歌通知、音频缓存上限、网络代理，以及查看版本和数据位置。
+- **设置**：可调整外观与主题、在线播放音质、歌曲渐入渐出时长、后续歌曲预加载、桌面歌词（含始终置顶与不透明度）、切歌通知、音频缓存上限、网络代理，以及查看版本和数据位置。
 
 ## 常见问题
 

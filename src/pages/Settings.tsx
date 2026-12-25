@@ -5,6 +5,7 @@ import {
   Bell,
   Captions,
   Check,
+  CloudDownload,
   Database,
   Droplet,
   Keyboard,
@@ -21,6 +22,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Waves,
 } from "lucide-react";
 import {
   onSettingsChanged,
@@ -47,6 +49,14 @@ const CACHE_LIMIT_OPTIONS = [
   { value: "2048", label: "2 GB" },
   { value: "5120", label: "5 GB" },
   { value: "0", label: "不限制" },
+] as const;
+
+const FADE_OPTIONS = [
+  { value: "0", label: "关闭（立即切换）" },
+  { value: "500", label: "轻柔（0.5 秒）" },
+  { value: "1000", label: "标准（1 秒）" },
+  { value: "2000", label: "舒缓（2 秒）" },
+  { value: "3000", label: "缓慢（3 秒）" },
 ] as const;
 
 /** 读取并乐观更新单个 settings 键（共享 ["settings"] 查询缓存）。 */
@@ -226,6 +236,10 @@ function AppearanceCard() {
 
 function PlaybackCard() {
   const [level, setLevel] = useSetting("audio_level", "exhigh");
+  const [fadeMs, setFadeMs] = useSetting("audio_fade_ms", "1000");
+  const [preload, setPreload] = useSetting("preload_enabled", "1");
+  const preloadOn = !["0", "false", "off", "no"].includes(preload.trim().toLowerCase());
+  const fadeValue = FADE_OPTIONS.some((option) => option.value === fadeMs) ? fadeMs : "1000";
 
   return (
     <PlaceholderCard title="播放与音质">
@@ -253,6 +267,48 @@ function PlaybackCard() {
             ))}
           </select>
         </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+          <div className="flex items-start gap-2">
+            <Waves className="mt-0.5 size-4 shrink-0 text-accent" />
+            <div>
+              <div className="text-text">歌曲渐入渐出</div>
+              <div className="text-xs">
+                切歌时新旧曲目交叉淡入淡出，暂停与继续播放也会平滑过渡
+              </div>
+            </div>
+          </div>
+          <select
+            value={fadeValue}
+            onChange={(e) => void setFadeMs(e.target.value)}
+            aria-label="歌曲渐入渐出时长"
+            className="shrink-0 rounded-lg border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text outline-none focus:border-accent"
+          >
+            {FADE_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+          <div className="flex items-start gap-2">
+            <CloudDownload className="mt-0.5 size-4 shrink-0 text-accent" />
+            <div>
+              <div className="text-text">预加载后续歌曲</div>
+              <div className="text-xs">
+                播放当前曲目时在后台提前下载队列中接下来的 2 首歌曲，切歌时无需等待；会占用部分网络与缓存空间
+              </div>
+            </div>
+          </div>
+          <Toggle
+            checked={preloadOn}
+            onChange={(next) => void setPreload(next ? "1" : "0")}
+            label="预加载后续歌曲"
+          />
+        </div>
+
         <div className="border-t border-border/60 pt-3 text-xs text-muted">
           播放过的歌曲会缓存在本地，再次播放同一曲目与音质时直接读取，无需重新下载。
         </div>
